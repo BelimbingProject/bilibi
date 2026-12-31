@@ -11,7 +11,7 @@ use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::{OrganisationId, PersonId};
-use bilibi_personal_data::{Confirmed, Identifier, Located, Subject, MAX_CANDIDATES};
+use bilibi_personal_data::{Confirmed, Identifier, Located, People, Subject, MAX_CANDIDATES};
 use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query, MAX_CEILING};
 use bilibi_tenancy::{Channel, Scope};
 use bilibi_workflow::{
@@ -99,6 +99,10 @@ pub struct RequestView {
     pub id: i64,
     pub kind: RequestKind,
     pub person: PersonId,
+    /// The contact records saved when it was sent for approval or approved,
+    /// the survivor first; empty before that.
+    #[serde(skip)]
+    pub(crate) people: Vec<i64>,
     pub identifiers: Vec<Identifier>,
     pub company: OrganisationId,
     pub status: String,
@@ -147,7 +151,7 @@ pub struct ConfirmedRecord {
 pub(crate) const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 fn columns() -> String {
     format!(
-        "id,kind,person_id,identifiers,company_id,status,version,received_by,\
+        "id,kind,person_id,people,identifiers,company_id,status,version,received_by,\
          to_char(received_at AT TIME ZONE 'UTC',{TIME}) AS received_at,\
          to_char(due_at AT TIME ZONE 'UTC',{TIME}) AS due_at,verification,verified_by,\
          received_impersonator,verified_impersonator,approval_request,approval_awaiting,approved_by,\
@@ -165,6 +169,7 @@ fn view(row: &Row) -> Result<RequestView> {
         id: row.get("id"),
         kind: RequestKind::parse(row.get("kind"))?,
         person: PersonId::new(row.get("person_id")).map_err(|_| Error::Internal)?,
+        people: row.get::<_, Option<Vec<i64>>>("people").unwrap_or_default(),
         identifiers: serde_json::from_value(row.get("identifiers")).map_err(|_| Error::Internal)?,
         company: OrganisationId::new(row.get("company_id")).map_err(|_| Error::Internal)?,
         status: row.get("status"),
@@ -198,6 +203,7 @@ fn view(row: &Row) -> Result<RequestView> {
 pub(crate) fn evidence(request: &RequestView) -> Value {
     json!({
         "kind": request.kind.as_str(), "person_id": request.person.get(),
+        "people": request.people,
         "identifiers": request.identifiers.len(), "company_id": request.company.get(),
         "status": request.status, "version": request.version,
         "verified_by": request.verified_by, "approved_by": request.approved_by,
@@ -205,6 +211,40 @@ pub(crate) fn evidence(request: &RequestView) -> Value {
         "failure": request.failure,
         "export_artifact": request.export_artifact, "certificate_artifact": request.certificate_artifact,
     })
+}
+
+/// Fixes the contact records the request reaches, once: what is approved, run,
+/// run again and cleaned up later, whatever is merged meanwhile.
+async fn save_people(
+    tx: &mut MutationTransaction<'_>,
+    tenant: i64,
+    request: &RequestView,
+) -> Result<()> {
+    if !request.people.is_empty() {
+        return Ok(());
+    }
+    let people = crate::people::people(tx.sql(), tenant, request)
+        .await?
+        .ids();
+    let (id, before) = (request.id, evidence(request));
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            sql.execute(
+                "UPDATE base_privacy_requests SET people=$3 WHERE tenant_id=$1 AND id=$2",
+                &[&tenant, &id, &people],
+            )
+            .await?;
+            let after = load(sql, tenant, id, false).await?;
+            let change = Change {
+                kind: REQUEST_KIND.into(),
+                id,
+                old: before,
+                new: evidence(&after),
+            };
+            Ok(((), vec![change]))
+        })
+    })
+    .await
 }
 
 /// Reads one request of the scope's tenant, optionally locked.
@@ -227,9 +267,9 @@ pub(crate) async fn load(
 }
 /// The subject one store answers for: the person, the identifiers given and
 /// that store's confirmed records. `request.confirmed` must be loaded.
-pub(crate) fn subject_for(request: &RequestView, store: &str) -> Subject {
+pub(crate) fn subject_for(request: &RequestView, people: &People, store: &str) -> Subject {
     Subject {
-        person: request.person,
+        people: people.clone(),
         identifiers: request.identifiers.clone(),
         confirmed: request
             .confirmed
@@ -892,11 +932,12 @@ impl Privacy {
         scope: &Scope,
         request: &RequestView,
     ) -> Result<Vec<(String, String, Located)>> {
+        let people = crate::people::people(tx, scope.tenant(), request).await?;
         let mut found = Vec::new();
         for (key, _, data) in self.stores.iter() {
             let mut located = data
                 .handler
-                .locate(tx, scope, &subject_for(request, key))
+                .locate(tx, scope, &subject_for(request, &people, key))
                 .await?;
             if located.candidates.len() > MAX_CANDIDATES {
                 located.candidates.truncate(MAX_CANDIDATES);
@@ -1044,7 +1085,8 @@ impl Privacy {
         let subject = load(tx.sql(), scope.tenant(), id, true).await?;
         // Waits for an access export of the person being published, and
         // makes any later one start again.
-        person_guard(tx.sql(), scope.tenant(), subject.person, true).await?;
+        let people = crate::people::people(tx.sql(), scope.tenant(), &subject).await?;
+        person_guard(tx.sql(), scope.tenant(), &people, true).await?;
         self.run_in(tx, scope, id, subject.version).await
     }
     /// `approved`, the store rows and jobs, then `running`, in the caller's
@@ -1056,6 +1098,8 @@ impl Privacy {
         id: i64,
         expected_version: i64,
     ) -> Result<RequestView> {
+        let subject = load(tx.sql(), scope.tenant(), id, true).await?;
+        save_people(tx, scope.tenant(), &subject).await?;
         let approve = Move {
             expected_version: Some(expected_version),
             ..Move::default()
@@ -1148,7 +1192,8 @@ impl Privacy {
         if subject.kind == RequestKind::Erasure {
             // As at its first run: an access export of the person being
             // published finishes first, and any later one starts again.
-            person_guard(tx.sql(), tenant, subject.person, true).await?;
+            let people = crate::people::people(tx.sql(), tenant, &subject).await?;
+            person_guard(tx.sql(), tenant, &people, true).await?;
         }
         // A store mounted since the request first ran is asked too: its row
         // goes in first, because `running` needs one per mounted store. A
@@ -1334,6 +1379,8 @@ impl Privacy {
             return Err(Error::Conflict);
         }
         // One round per version: a retry returns the same round.
+        // Saved first, so the round shows and decides exactly this set.
+        save_people(tx, tenant, &before).await?;
         let round = self
             .engine
             .submit_approval_in(
@@ -1345,6 +1392,7 @@ impl Privacy {
                 before.approval_request,
             )
             .await?;
+        let before = load(tx.sql(), tenant, id, false).await?;
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
@@ -1546,11 +1594,13 @@ async fn locate_request(
 }
 
 /// The person's erasure guard: approving an erasure takes it exclusively;
-/// access staging and publication take it shared, so they take turns.
+/// access staging and publication take it shared, so they take turns. Every
+/// contact record is locked, in ID order, so requests made on different
+/// records of one person take turns too.
 pub(crate) async fn person_guard(
     sql: &(impl GenericClient + Sync),
     tenant: i64,
-    person: PersonId,
+    people: &People,
     exclusive: bool,
 ) -> Result<()> {
     let lock = if exclusive {
@@ -1558,7 +1608,11 @@ pub(crate) async fn person_guard(
     } else {
         "SELECT pg_advisory_xact_lock_shared(hashtextextended('privacy-person-' || $1::bigint::text || '-' || $2::bigint::text, 0))"
     };
-    sql.execute(lock, &[&tenant, &person.get()]).await?;
+    let mut ids = people.ids();
+    ids.sort_unstable();
+    for id in ids {
+        sql.execute(lock, &[&tenant, &id]).await?;
+    }
     Ok(())
 }
 /// The person's erasure generation (how many times their erasures have
@@ -1570,21 +1624,22 @@ pub(crate) async fn person_guard(
 pub(crate) async fn erasure_generation(
     sql: &(impl GenericClient + Sync),
     tenant: i64,
-    person: PersonId,
+    people: &People,
 ) -> Result<(i64, bool)> {
     let row = sql
         .query_one(
-            "SELECT coalesce(sum(runs),0)::bigint + (SELECT coalesce(sum(erasures),0)::bigint FROM base_privacy_resumptions \
-             WHERE tenant_id=$1 AND person_id=$2), \
+            "SELECT coalesce(sum(runs),0)::bigint + (SELECT coalesce(sum(o.erasures),0)::bigint FROM base_privacy_resumptions o \
+             JOIN base_privacy_requests r ON r.tenant_id=o.tenant_id AND r.id=o.request_id \
+             WHERE o.tenant_id=$1 AND (r.person_id=ANY($2) OR r.people && $2)), \
              count(*) FILTER (WHERE status = 'running') > 0 \
-             FROM base_privacy_requests WHERE tenant_id=$1 AND person_id=$2 AND kind='erasure'",
-            &[&tenant, &person.get()],
+             FROM base_privacy_requests WHERE tenant_id=$1 AND (person_id=ANY($2) OR people && $2) AND kind='erasure'",
+            &[&tenant, &people.ids()],
         )
         .await?;
     Ok((row.get(0), row.get(1)))
 }
 
-/// Clears the personal text of every request about `person` in the tenant
+/// Clears the personal text of every request about the person in the tenant
 /// once an erasure of that person completes (ADR 05: no erasure trail keeps
 /// the erased values): the identifiers given, the identity note and a refusal
 /// reason, in this request and every other, open or closed. Staged exports of
@@ -1594,13 +1649,13 @@ pub(crate) async fn erasure_generation(
 pub(crate) async fn forget_person(
     sql: &Transaction<'_>,
     tenant: i64,
-    person: PersonId,
+    people: &People,
 ) -> Result<Vec<Change>> {
     let rows = sql
         .query(
             "SELECT id,jsonb_array_length(identifiers),verification IS NOT NULL,refused_reason IS NOT NULL \
-             FROM base_privacy_requests WHERE tenant_id=$1 AND person_id=$2 ORDER BY id FOR UPDATE",
-            &[&tenant, &person.get()],
+             FROM base_privacy_requests WHERE tenant_id=$1 AND (person_id=ANY($2) OR people && $2) ORDER BY id FOR UPDATE",
+            &[&tenant, &people.ids()],
         )
         .await?;
     let mut changes = Vec::new();

@@ -3,9 +3,8 @@
 //! Audit accept a grant as the authority for their erasure and export paths,
 //! so no capability, session flag or request number can stand in for an
 //! approved request.
-use crate::Subject;
+use crate::{People, Subject};
 use bilibi_database::{Error, Result};
-use bilibi_party_ids::PersonId;
 use bilibi_tenancy::Scope;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -24,7 +23,7 @@ pub enum Cause {
 pub struct Erasure {
     tenant: i64,
     cause: Cause,
-    person: Option<PersonId>,
+    people: Option<People>,
 }
 impl Erasure {
     pub fn tenant(&self) -> i64 {
@@ -33,9 +32,10 @@ impl Erasure {
     pub fn cause(&self) -> Cause {
         self.cause
     }
-    /// The request's person; `None` for a sweep.
-    pub fn person(&self) -> Option<PersonId> {
-        self.person
+    /// The request's person, as every contact record they have; `None` for a
+    /// sweep.
+    pub fn people(&self) -> Option<&People> {
+        self.people.as_ref()
     }
     /// `Forbidden` unless `scope` is in the grant's tenant.
     pub fn check(&self, scope: &Scope) -> Result<()> {
@@ -46,12 +46,13 @@ impl Erasure {
         }
     }
     /// `Forbidden` unless `scope` is in the grant's tenant and the file
-    /// subject `kind`/`id` is the request's own person: a kind some store
-    /// declared keyed by person ID. A sweep grant reaches no files.
+    /// subject `kind`/`id` is one of the request's own person's records: a
+    /// kind some store declared keyed by person ID. A sweep grant reaches no
+    /// files.
     pub fn check_file_subject(&self, scope: &Scope, kind: &str, id: &str) -> Result<()> {
         self.check(scope)?;
-        match self.person {
-            Some(person) => file_subject(kind, id, person),
+        match &self.people {
+            Some(people) => file_subject(kind, id, people),
             None => Err(Error::Forbidden),
         }
     }
@@ -60,7 +61,7 @@ impl Erasure {
     /// and answers for no subject.
     pub fn check_subject(&self, scope: &Scope, subject: &Subject) -> Result<()> {
         self.check(scope)?;
-        if self.person == Some(subject.person) {
+        if self.people.as_ref() == Some(&subject.people) {
             Ok(())
         } else {
             Err(Error::Forbidden)
@@ -74,7 +75,7 @@ impl Erasure {
 pub struct Disclosure {
     tenant: i64,
     request: i64,
-    person: PersonId,
+    people: People,
 }
 impl Disclosure {
     pub fn tenant(&self) -> i64 {
@@ -83,8 +84,9 @@ impl Disclosure {
     pub fn request(&self) -> i64 {
         self.request
     }
-    pub fn person(&self) -> PersonId {
-        self.person
+    /// The request's person, as every contact record they have.
+    pub fn people(&self) -> &People {
+        &self.people
     }
     /// `Forbidden` unless `scope` is in the grant's tenant.
     pub fn check(&self, scope: &Scope) -> Result<()> {
@@ -95,16 +97,16 @@ impl Disclosure {
         }
     }
     /// `Forbidden` unless `scope` is in the grant's tenant and the file
-    /// subject `kind`/`id` is the request's own person.
+    /// subject `kind`/`id` is one of the request's own person's records.
     pub fn check_file_subject(&self, scope: &Scope, kind: &str, id: &str) -> Result<()> {
         self.check(scope)?;
-        file_subject(kind, id, self.person)
+        file_subject(kind, id, &self.people)
     }
     /// `Forbidden` unless `scope` is in the grant's tenant and `subject` is
     /// the person the request was approved for.
     pub fn check_subject(&self, scope: &Scope, subject: &Subject) -> Result<()> {
         self.check(scope)?;
-        if self.person == subject.person {
+        if self.people == subject.people {
             Ok(())
         } else {
             Err(Error::Forbidden)
@@ -149,11 +151,11 @@ impl Issuer {
     pub fn claim() -> Option<Self> {
         (!CLAIMED.swap(true, Ordering::SeqCst)).then_some(Self(()))
     }
-    pub fn erasure(&self, tenant: i64, cause: Cause, person: Option<PersonId>) -> Erasure {
+    pub fn erasure(&self, tenant: i64, cause: Cause, people: Option<People>) -> Erasure {
         Erasure {
             tenant,
             cause,
-            person,
+            people,
         }
     }
     pub fn reveal(&self, scope: &Scope, table: &str, field: &str) -> Reveal {
@@ -164,21 +166,22 @@ impl Issuer {
             field: field.to_owned(),
         }
     }
-    pub fn disclosure(&self, tenant: i64, request: i64, person: PersonId) -> Disclosure {
+    pub fn disclosure(&self, tenant: i64, request: i64, people: People) -> Disclosure {
         Disclosure {
             tenant,
             request,
-            person,
+            people,
         }
     }
 }
 
-/// Whether `kind`/`id` names `person`'s files: a declared person-keyed kind.
-fn file_subject(kind: &str, id: &str, person: PersonId) -> Result<()> {
+/// Whether `kind`/`id` names files of one of `people`: a declared
+/// person-keyed kind.
+fn file_subject(kind: &str, id: &str, people: &People) -> Result<()> {
     let declared = crate::Stores::installed()
         .map_err(|_| Error::Internal)?
         .person_subject(kind);
-    if declared && id == person.get().to_string() {
+    if declared && people.keys().iter().any(|key| key == id) {
         Ok(())
     } else {
         Err(Error::Forbidden)

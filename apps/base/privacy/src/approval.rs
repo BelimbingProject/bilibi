@@ -9,11 +9,13 @@
 //! operator who impersonated them). Privacy keeps the execution: on the final
 //! approval it starts every store's job in the same transaction.
 use crate::{
+    people::{people, Reach},
     requests::{self, RequestKind, RequestView, SUBJECT},
     Privacy, APPROVAL_MANAGE, REQUEST_APPROVE, REQUEST_RECEIVE, REQUEST_VIEW, STEP_UP_ERASURE,
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
+use bilibi_personal_data::People;
 use bilibi_tenancy::{AccountIdentity, Authentication, PartyProofs, Scope};
 use bilibi_workflow::{
     ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalIdentities,
@@ -137,8 +139,9 @@ fn capability(access: ApprovalAccess) -> &'static str {
 }
 /// What Workflow routes on: the request's company and version, whoever
 /// received or verified it (and impersonated them), and the data subject,
-/// whose every linked account is excluded.
-fn routed(request: &RequestView, person_label: Option<String>) -> ApprovalSubject {
+/// whose every contact record and linked account is excluded. The summary
+/// names the person and everything else the erasure reaches.
+fn routed(request: &RequestView, people: &People, reach: Option<Reach>) -> ApprovalSubject {
     let mut preparers = ApprovalIdentities::default();
     preparers.accounts.extend(
         [
@@ -151,20 +154,26 @@ fn routed(request: &RequestView, person_label: Option<String>) -> ApprovalSubjec
         .flatten(),
     );
     let mut beneficiaries = ApprovalIdentities::default();
-    beneficiaries.people.insert(request.person.get());
-    let summary = match person_label {
-        Some(person) => vec![
-            ApprovalSummary {
-                label: "Person".into(),
-                value: person,
-            },
-            ApprovalSummary {
-                label: "Request due".into(),
-                value: request.due_at.clone(),
-            },
-        ],
-        None => Vec::new(),
-    };
+    beneficiaries.people.extend(people.ids());
+    let summary = reach
+        .map(|reach| {
+            let mut lines = vec![("Person", reach.person.clone())];
+            lines.extend(
+                reach
+                    .lines(request.kind)
+                    .into_iter()
+                    .map(|(_, label, value)| (label, value)),
+            );
+            lines.push(("Request due", request.due_at.clone()));
+            lines
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(label, value)| ApprovalSummary {
+            label: label.into(),
+            value,
+        })
+        .collect();
     ApprovalSubject {
         company: request.company.get(),
         revision: format!("v{}", request.version),
@@ -243,15 +252,9 @@ impl ApprovalAdapter for Erasures {
                 ApprovalAccess::Decide | ApprovalAccess::Recall => open(&request, true)?,
                 _ => {}
             }
-            let person_label = crate::names::Names::read(
-                &self.privacy.directory,
-                sql,
-                scope,
-                [(crate::names::Who::Person, request.person.get())],
-            )
-            .await
-            .person(request.person.get());
-            Ok(routed(&request, Some(person_label)))
+            let people = people(sql, scope.tenant(), &request).await?;
+            let reach = Reach::read(&self.privacy.directory, sql, scope, &people).await?;
+            Ok(routed(&request, &people, Some(reach)))
         })
     }
     fn cover_candidate<'a>(
@@ -286,7 +289,8 @@ impl ApprovalAdapter for Erasures {
             if request.kind != RequestKind::Erasure {
                 return Err(Error::NotFound);
             }
-            Ok(routed(&request, None))
+            let people = people(sql, scope.tenant(), &request).await?;
+            Ok(routed(&request, &people, None))
         })
     }
     fn validate_saved<'a>(
@@ -322,7 +326,8 @@ impl ApprovalAdapter for Erasures {
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     sql.execute(
-                        "UPDATE base_privacy_requests SET approval_awaiting=false,version=version+$3 WHERE tenant_id=$1 AND id=$2",
+                        "UPDATE base_privacy_requests SET approval_awaiting=false,version=version+$3,\
+                         people=CASE WHEN $3=0 THEN people END WHERE tenant_id=$1 AND id=$2",
                         &[&tenant, &id, &next],
                     )
                     .await?;

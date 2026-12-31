@@ -33,7 +33,8 @@ use bilibi_media::{
     Attachment, AttachmentSubject, Media, Rules as MediaRules, ScanState as MediaScanState,
     StreamUpload as MediaStreamUpload, SubjectAction, SubjectOwner, Upload as MediaUpload,
 };
-use bilibi_party_ids::{OrganisationId, PersonId};
+use bilibi_party_ids::OrganisationId;
+use bilibi_personal_data::People;
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{AccountKind, PartyProofs, ProofClient, ProofFuture, ReadClient, Scope};
 use serde_json::{json, Value};
@@ -137,18 +138,18 @@ impl SubjectOwner for DocumentFiles {
             }
         })
     }
-    /// A held upload's Media file belongs to `person` while it is the file of
+    /// A held upload's Media file belongs to the person while it is the file of
     /// a revision of a document related to them (`privacy.rs`): the erasure
     /// keeps that link until its bytes are removed.
     fn person_subject<'a>(
         &'a self,
         client: &'a dyn ProofClient,
         scope: &'a Scope,
-        person: PersonId,
+        people: &'a People,
         subject_id: &'a str,
     ) -> ProofFuture<'a, bool> {
         Box::pin(async move {
-            crate::privacy::person_file(client, scope.tenant(), person.get(), subject_id).await
+            crate::privacy::person_file(client, scope.tenant(), people, subject_id).await
         })
     }
 }
@@ -288,7 +289,7 @@ impl Owner for DocumentFiles {
         subject: &'a str,
     ) -> ProofFuture<'a, bool> {
         Box::pin(async move {
-            crate::privacy::person_file(client, grant.tenant(), grant.person().get(), subject).await
+            crate::privacy::person_file(client, grant.tenant(), grant.people(), subject).await
         })
     }
     /// An erasure deletes the files of the documents related to the
@@ -300,9 +301,9 @@ impl Owner for DocumentFiles {
         subject: &'a str,
     ) -> ProofFuture<'a, bool> {
         Box::pin(async move {
-            match grant.person() {
-                Some(person) => {
-                    crate::privacy::person_file(client, grant.tenant(), person.get(), subject).await
+            match grant.people() {
+                Some(people) => {
+                    crate::privacy::person_file(client, grant.tenant(), people, subject).await
                 }
                 None => Ok(false),
             }

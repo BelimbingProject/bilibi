@@ -152,6 +152,17 @@ pub trait PrincipalProvider: Send + Sync {
     ) -> DirectoryFuture<'a, HashMap<i64, String>> {
         Box::pin(async { Ok(HashMap::new()) })
     }
+    /// The IDs of this kind that belong to any of `people` (contact IDs), in
+    /// order, for a screen that acts on a person's accounts with the person.
+    /// None by default.
+    fn of_people<'a>(
+        &'a self,
+        _client: &'a dyn DirectoryClient,
+        _scope: &'a Scope,
+        _people: &'a [i64],
+    ) -> DirectoryFuture<'a, Vec<i64>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -298,6 +309,23 @@ impl PrincipalDirectory {
             }
         }
         Ok(pages)
+    }
+    /// The accounts linked to any of `people` (contact IDs) that still hold
+    /// personal values, closed ones included; none with no account provider.
+    pub async fn accounts_of(
+        &self,
+        client: &dyn DirectoryClient,
+        scope: &Scope,
+        people: &[i64],
+    ) -> Result<Vec<i64>, DirectoryError> {
+        let kind = PrincipalKind::User;
+        match self.provider(kind) {
+            Some(provider) => provider
+                .of_people(client, scope, people)
+                .await
+                .map_err(|source| DirectoryError::Provider { kind, source }),
+            None => Ok(Vec::new()),
+        }
     }
     pub async fn rank(
         &self,

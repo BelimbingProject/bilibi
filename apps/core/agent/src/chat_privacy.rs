@@ -45,13 +45,10 @@ macro_rules! provenance {
     };
 }
 
-/// Whether a message is about the person `$n` or a contact merged into them.
+/// Whether a message is about the person whose contact records `$n` lists
+/// (`People::keys`).
 fn about_person(n: usize) -> String {
-    let survivors = Records::survivors_sql();
-    format!(
-        "(about_kind IS NOT DISTINCT FROM 'person' AND (about_id=${n}::bigint::text OR about_id IN \
-         (SELECT r.from_id FROM ({survivors}) r WHERE r.tenant_id=$1 AND r.kind='person' AND r.to_id=${n}::bigint::text)))"
-    )
+    format!("(about_kind IS NOT DISTINCT FROM 'person' AND about_id=ANY(${n}))")
 }
 
 const LIVE: &str = "erased_at IS NULL";
@@ -126,7 +123,7 @@ async fn message_ids(
                     "SELECT seq FROM core_agent_chat_messages m WHERE {}",
                     linked(state)
                 ),
-                &[&scope.tenant(), &subject.person.get()],
+                &[&scope.tenant(), &subject.people.keys()],
             )
             .await?
             .iter()
@@ -168,14 +165,14 @@ impl Handler for ChatStore {
         Box::pin(async move {
             let client = client.client();
             let (emails, phones) = subject.patterns();
-            let person = subject.person.get();
+            let people = subject.people.keys();
             let linked: i64 = client
                 .query_one(
                     &format!(
                         "SELECT count(*) FROM core_agent_chat_messages WHERE {}",
                         linked(LIVE)
                     ),
-                    &[&scope.tenant(), &person],
+                    &[&scope.tenant(), &people],
                 )
                 .await?
                 .get(0);
@@ -185,7 +182,7 @@ impl Handler for ChatStore {
                         "SELECT count(*) FROM core_agent_chat_messages WHERE {}",
                         matching()
                     ),
-                    &[&scope.tenant(), &emails, &phones, &person],
+                    &[&scope.tenant(), &emails, &phones, &people],
                 )
                 .await?
                 .get(0);
@@ -196,7 +193,7 @@ impl Handler for ChatStore {
                          FROM core_agent_chat_messages WHERE {} ORDER BY seq LIMIT $5",
                         matching()
                     ),
-                    &[&scope.tenant(), &emails, &phones, &person, &(MAX_CANDIDATES as i64)],
+                    &[&scope.tenant(), &emails, &phones, &people, &(MAX_CANDIDATES as i64)],
                 )
                 .await?;
             let messages = rows.iter().map(|row| Candidate {

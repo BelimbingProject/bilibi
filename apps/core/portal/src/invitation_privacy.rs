@@ -30,10 +30,10 @@ impl Handler for Invitations {
             let emails = crate::privacy::emails(subject);
             let counts = client
                 .query_one(
-                    "SELECT count(*) FILTER (WHERE person_id=$2), \
-                     count(*) FILTER (WHERE person_id<>$2 AND email=ANY($3)) \
+                    "SELECT count(*) FILTER (WHERE person_id=ANY($2)), \
+                     count(*) FILTER (WHERE person_id<>ALL($2) AND email=ANY($3)) \
                      FROM customer_invitations WHERE tenant_id=$1",
-                    &[&scope.tenant(), &subject.person.get(), &emails],
+                    &[&scope.tenant(), &subject.people.ids(), &emails],
                 )
                 .await?;
             Ok(Located {
@@ -58,8 +58,8 @@ impl Handler for Invitations {
             grant.check_subject(scope, subject)?;
             let rows = client.query(
                 "SELECT id,name,email,person_id,affiliation_id,organisation_id,created_at::text,expires_at::text,accepted_at::text,revoked_at::text,user_id,delivery,delivery_at::text \
-                 FROM customer_invitations WHERE tenant_id=$1 AND person_id=$2 ORDER BY id",
-                &[&scope.tenant(), &subject.person.get()],
+                 FROM customer_invitations WHERE tenant_id=$1 AND person_id=ANY($2) ORDER BY id",
+                &[&scope.tenant(), &subject.people.ids()],
             ).await?;
             let invitations: Vec<Value> = rows.iter().map(|row| json!({
                 "id": row.get::<_, i64>(0), "name": row.get::<_, String>(1),
@@ -88,9 +88,9 @@ impl Handler for Invitations {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let rows = tx.sql().query(
-                "SELECT id,person_id FROM customer_invitations WHERE tenant_id=$1 AND person_id=$2 \
+                "SELECT id,person_id FROM customer_invitations WHERE tenant_id=$1 AND person_id=ANY($2) \
                  AND (name<>$3 OR email<>$3) ORDER BY id FOR UPDATE",
-                &[&scope.tenant(), &subject.person.get(), &ERASED],
+                &[&scope.tenant(), &subject.people.ids(), &ERASED],
             ).await?;
             erase_rows(tx, scope, grant, holds, &rows).await
         })

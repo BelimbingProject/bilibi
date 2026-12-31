@@ -115,7 +115,7 @@ pub async fn erase_record(
         Cause::Request(id) => (Some(id), None),
         Cause::Sweep(id) => (None, Some(id)),
     };
-    let person = person.or(grant.person().map(|p| p.get()));
+    let person = person.or(grant.people().map(|p| p.survivor().get()));
     let attribution = Attribution::from_context(tx.context())?;
     let row = tx
         .sql()

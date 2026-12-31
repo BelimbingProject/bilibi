@@ -10,10 +10,10 @@ use bilibi_base::media::{
 };
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Module, Provenance};
-use bilibi_party_ids::PersonId;
 use bilibi_personal_data::{
     Action, Disclosure, Erased, ErasedRecord, Erasure, Exported, File, FileRef, Handler,
-    HandlerFuture, Holds, Kept, KindCount, Located, PersonalData, Progress, Subject, PERSONAL_DATA,
+    HandlerFuture, Holds, Kept, KindCount, Located, People, PersonalData, Progress, Subject,
+    PERSONAL_DATA,
 };
 use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 use serde_json::json;
@@ -95,12 +95,12 @@ fn subject(id: &str) -> AttachmentSubject<'_> {
 async fn cases(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
-    person: PersonId,
+    people: &People,
 ) -> Result<(Vec<i64>, Option<i64>)> {
     let own = client
         .query(
-            "SELECT id FROM walkthrough_cases WHERE tenant_id=$1 AND person_id=$2 ORDER BY id",
-            &[&scope.tenant(), &person.get()],
+            "SELECT id FROM walkthrough_cases WHERE tenant_id=$1 AND person_id=ANY($2) ORDER BY id",
+            &[&scope.tenant(), &people.ids()],
         )
         .await?
         .iter()
@@ -108,8 +108,8 @@ async fn cases(
         .collect();
     let other = client
         .query_opt(
-            "SELECT id FROM walkthrough_cases WHERE tenant_id=$1 AND person_id<>$2 ORDER BY id LIMIT 1",
-            &[&scope.tenant(), &person.get()],
+            "SELECT id FROM walkthrough_cases WHERE tenant_id=$1 AND person_id<>ALL($2) ORDER BY id LIMIT 1",
+            &[&scope.tenant(), &people.ids()],
         )
         .await?
         .map(|row| row.get(0));
@@ -144,7 +144,7 @@ impl SubjectOwner for Cases {
         &'a self,
         client: &'a dyn ProofClient,
         scope: &'a Scope,
-        person: PersonId,
+        people: &'a People,
         subject_id: &'a str,
     ) -> ProofFuture<'a, bool> {
         Box::pin(async move {
@@ -153,8 +153,8 @@ impl SubjectOwner for Cases {
             };
             Ok(client
                 .query_opt(
-                    "SELECT 1 FROM walkthrough_cases WHERE tenant_id=$1 AND id=$2 AND person_id=$3",
-                    &[&scope.tenant(), &id, &person.get()],
+                    "SELECT 1 FROM walkthrough_cases WHERE tenant_id=$1 AND id=$2 AND person_id=ANY($3)",
+                    &[&scope.tenant(), &id, &people.ids()],
                 )
                 .await?
                 .is_some())
@@ -196,7 +196,7 @@ impl Handler for Cases {
     ) -> HandlerFuture<'a, Located> {
         Box::pin(async move {
             let client = client.client();
-            let (own, _) = cases(client, scope, subject.person).await?;
+            let (own, _) = cases(client, scope, &subject.people).await?;
             let mut files = 0;
             for case in own {
                 let id = case.to_string();
@@ -224,7 +224,7 @@ impl Handler for Cases {
     ) -> HandlerFuture<'a, Exported> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let (own, other) = cases(client, scope, subject.person).await?;
+            let (own, other) = cases(client, scope, &subject.people).await?;
             if let Some(other) = other {
                 let id = other.to_string();
                 let result = media()?
@@ -302,7 +302,7 @@ impl Handler for Cases {
     ) -> HandlerFuture<'a, Erased> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let (own, other) = cases(tx.sql(), scope, subject.person).await?;
+            let (own, other) = cases(tx.sql(), scope, &subject.people).await?;
             if let Some(other) = other {
                 let id = other.to_string();
                 let result = media()?
@@ -347,7 +347,7 @@ impl Handler for Cases {
     ) -> HandlerFuture<'a, ()> {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
-            let (own, other) = cases(&**db.get().await?, scope, subject.person).await?;
+            let (own, other) = cases(&**db.get().await?, scope, &subject.people).await?;
             if let Some(other) = other {
                 let id = other.to_string();
                 let result = media()?

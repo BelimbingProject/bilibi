@@ -12,6 +12,7 @@ mod holds;
 
 use crate::{
     names::{Names, Who},
+    people::{people, Reach},
     person_choice::PersonChoice,
     record_choice::RecordChoice,
     ClassView, ConfirmedRecord, Hold, HoldTarget, Privacy, RequestKind, RequestView,
@@ -1340,13 +1341,14 @@ impl RequestPage {
             &pages.directory,
             &**client,
             scope,
-            [(Who::Person, request.person.get())]
+            [(Who::User, request.received_by)]
                 .into_iter()
-                .chain([(Who::User, request.received_by)])
                 .chain(request.verified_by.map(|id| (Who::User, id)))
                 .chain(request.approved_by.map(|id| (Who::User, id))),
         )
         .await;
+        let people = people(&**client, scope.tenant(), &request).await?;
+        let reach = Reach::read(&pages.directory, &**client, scope, &people).await?;
         let restrictions = bilibi_authz::fields::restricted(&**client, scope).await?;
         let restricted = !restrictions.values().all(|fields| fields.is_empty());
         // The emails and phones given are a person's contacts: shown as the
@@ -1549,115 +1551,130 @@ impl RequestPage {
             actions,
             ..Header::default()
         })?;
+        let mut items = vec![
+            Fact {
+                title: "Status",
+                id: "privacy-request-status",
+                value: status_badge(&request)?,
+            },
+            Fact {
+                title: "Person",
+                id: "privacy-request-person",
+                value: Html::text(&reach.person),
+            },
+        ];
+        items.extend(
+            reach
+                .lines(request.kind)
+                .into_iter()
+                .map(|(id, title, value)| Fact {
+                    title,
+                    id,
+                    value: Html::text(&value),
+                }),
+        );
+        items.extend([
+            Fact {
+                title: "Emails and phones given",
+                id: "privacy-request-identifiers",
+                value: Html::text(&identifiers),
+            },
+            Fact {
+                title: "Received",
+                id: "privacy-request-received",
+                value: {
+                    let mut v = when(
+                        &display,
+                        "privacy-request-received-at",
+                        Some(&request.received_at),
+                    )?;
+                    v.push(&Html::text(&format!(
+                        " by {}",
+                        names.user(request.received_by)
+                    )));
+                    v
+                },
+            },
+            Fact {
+                title: "Due",
+                id: "privacy-request-due",
+                value: when(&display, "privacy-request-due-at", Some(&request.due_at))?,
+            },
+            Fact {
+                title: "Identity check",
+                id: "privacy-request-verification",
+                value: Html::text(
+                    request
+                        .verification
+                        .as_deref()
+                        .unwrap_or("Not yet verified"),
+                ),
+            },
+        ]);
+        items.extend([
+            Fact {
+                title: "Confirmed matches",
+                id: "privacy-request-confirmed",
+                value: Html::text(&if request.confirmed.is_empty() {
+                    "None".to_owned()
+                } else {
+                    request
+                        .confirmed
+                        .iter()
+                        .map(|c| format!("{} {}", c.kind, c.id))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }),
+            },
+            Fact {
+                title: "Approved",
+                id: "privacy-request-approved",
+                value: if let Some(by) = request.approved_by {
+                    let mut v = when(
+                        &display,
+                        "privacy-request-approved-at",
+                        request.approved_at.as_deref(),
+                    )?;
+                    v.push(&Html::text(&format!(" by {}", names.user(by))));
+                    v
+                } else {
+                    Html::text(if request.approval_awaiting {
+                        "Waiting for approval"
+                    } else {
+                        "Not yet approved"
+                    })
+                },
+            },
+            Fact {
+                title: "Outcome",
+                id: "privacy-request-outcome",
+                value: match (
+                    &request.refused_reason,
+                    &request.completed_at,
+                    &request.finish_error,
+                ) {
+                    (Some(reason), _, _) => Html::text(&format!("Refused: {reason}")),
+                    _ if request.failure.is_some() => Html::text(&format!(
+                        "Failed: {}. Fix the cause, then run it again.",
+                        stopped_because(request.failure.as_deref().unwrap_or_default())
+                    )),
+                    (None, Some(at), _) => {
+                        let mut v = Html::text("Completed ");
+                        v.push(&when(&display, "privacy-request-completed-at", Some(at))?);
+                        v
+                    }
+                    (None, None, Some(code)) => Html::text(&format!(
+                        "Finishing failed {} time(s): {}. It is retried.",
+                        request.finish_attempts,
+                        finish_reason(code)
+                    )),
+                    _ => Html::text("Open"),
+                },
+            },
+        ]);
         let facts = render(Facts {
             id: "privacy-request-facts",
-            items: vec![
-                Fact {
-                    title: "Status",
-                    id: "privacy-request-status",
-                    value: status_badge(&request)?,
-                },
-                Fact {
-                    title: "Person",
-                    id: "privacy-request-person",
-                    value: Html::text(&names.person(request.person.get())),
-                },
-                Fact {
-                    title: "Emails and phones given",
-                    id: "privacy-request-identifiers",
-                    value: Html::text(&identifiers),
-                },
-                Fact {
-                    title: "Received",
-                    id: "privacy-request-received",
-                    value: {
-                        let mut v = when(
-                            &display,
-                            "privacy-request-received-at",
-                            Some(&request.received_at),
-                        )?;
-                        v.push(&Html::text(&format!(
-                            " by {}",
-                            names.user(request.received_by)
-                        )));
-                        v
-                    },
-                },
-                Fact {
-                    title: "Due",
-                    id: "privacy-request-due",
-                    value: when(&display, "privacy-request-due-at", Some(&request.due_at))?,
-                },
-                Fact {
-                    title: "Identity check",
-                    id: "privacy-request-verification",
-                    value: Html::text(
-                        request
-                            .verification
-                            .as_deref()
-                            .unwrap_or("Not yet verified"),
-                    ),
-                },
-                Fact {
-                    title: "Confirmed matches",
-                    id: "privacy-request-confirmed",
-                    value: Html::text(&if request.confirmed.is_empty() {
-                        "None".to_owned()
-                    } else {
-                        request
-                            .confirmed
-                            .iter()
-                            .map(|c| format!("{} {}", c.kind, c.id))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    }),
-                },
-                Fact {
-                    title: "Approved",
-                    id: "privacy-request-approved",
-                    value: if let Some(by) = request.approved_by {
-                        let mut v = when(
-                            &display,
-                            "privacy-request-approved-at",
-                            request.approved_at.as_deref(),
-                        )?;
-                        v.push(&Html::text(&format!(" by {}", names.user(by))));
-                        v
-                    } else {
-                        Html::text(if request.approval_awaiting {
-                            "Waiting for approval"
-                        } else {
-                            "Not yet approved"
-                        })
-                    },
-                },
-                Fact {
-                    title: "Outcome",
-                    id: "privacy-request-outcome",
-                    value: match (
-                        &request.refused_reason,
-                        &request.completed_at,
-                        &request.finish_error,
-                    ) {
-                        (Some(reason), _, _) => Html::text(&format!("Refused: {reason}")),
-                        _ if request.failure.is_some() => Html::text(&format!(
-                            "Failed: {}. Fix the cause, then run it again.",
-                            stopped_because(request.failure.as_deref().unwrap_or_default())
-                        )),
-                        (None, Some(at), _) => {
-                            let mut v = Html::text("Completed ");
-                            v.push(&when(&display, "privacy-request-completed-at", Some(at))?);
-                            v
-                        }
-                        (None, None, Some(code)) => Html::text(&format!(
-                            "Finishing failed {} time(s): {}. It is retried.",
-                            request.finish_attempts,
-                            finish_reason(code)
-                        )),
-                        _ => Html::text("Open"),
-                    },
-                },
-            ],
+            items,
         })?;
         let mut body = render(Card {
             id: "privacy-request-card",
@@ -1893,12 +1910,12 @@ impl RequestPage {
             Some(Dialog::RunAgain) => {
                 let (consequence, detail) = if request.kind == RequestKind::Erasure {
                     (
-                        format!("Continue erasing {}'s data?", names.person(request.person.get())),
+                        format!("Continue erasing {}'s data?", reach.person),
                         "Every store that has not answered erases what is approved, in the background, as you. Records under a legal hold are kept. This cannot be undone.".to_owned(),
                     )
                 } else {
                     (
-                        format!("Ask again for {}'s data?", names.person(request.person.get())),
+                        format!("Ask again for {}'s data?", reach.person),
                         "Every store that has not answered adds its records, in the background, as you.".to_owned(),
                     )
                 };
@@ -1920,11 +1937,11 @@ impl RequestPage {
             Some(Dialog::Approve) => {
                 let (consequence, detail) = if request.kind == RequestKind::Erasure {
                     (
-                        format!("Erase {}'s data in every store?", names.person(request.person.get())),
+                        format!("Erase {}'s data in every store?", reach.person),
                         "Personal fields are replaced with [erased], files are removed and earlier audit values are cleared. Records under a legal hold are kept. This cannot be undone.".to_owned(),
                     )
                 } else {
-                    (format!("Export {}'s data from every store?", names.person(request.person.get())), "Each store adds its records to one export, downloadable for a limited time.".to_owned())
+                    (format!("Export {}'s data from every store?", reach.person), "Each store adds its records to one export, downloadable for a limited time.".to_owned())
                 };
                 let dialog = ConfirmDialog {
                     id: "privacy-approve-confirm",

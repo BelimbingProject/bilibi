@@ -53,15 +53,6 @@ impl Records {
         SURVIVORS_SQL
     }
 
-    /// A relation of the `bigint` IDs of record `$n` of `kind` and of the
-    /// records merged into it, in the tenant `$1`.
-    pub fn with_merged_sql(kind: &'static str, n: usize) -> String {
-        format!(
-            "SELECT ${n}::bigint UNION ALL SELECT r.from_id::bigint FROM ({SURVIVORS_SQL}) r \
-             WHERE r.tenant_id=$1 AND r.kind='{kind}' AND r.to_id=${n}::bigint::text"
-        )
-    }
-
     /// Match existing references to a readable survivor, including references
     /// stored before any transitive merge. Unknown/unmounted kinds, malformed
     /// ids, missing/removed/other-tenant records and unreadable survivors all

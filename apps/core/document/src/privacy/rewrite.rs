@@ -10,17 +10,17 @@ use serde_json::{json, Value};
 /// erasure removes the row, and `.invalid` never resolves.
 const ERASED_URL: &str = "https://erased.invalid/";
 
-/// Removes the person's links from a document another record shares.
+/// Removes the links to the person (`people`, their contact records) from a document another record shares.
 pub(super) async fn unlink(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
     document: i64,
-    person: i64,
+    people: Vec<String>,
 ) -> Result<()> {
     tx.mutate(move |sql| Box::pin(async move {
         let changes = sql.query(
             &format!("DELETE FROM core_document_links l WHERE l.tenant_id=$1 AND l.document_id=$2 AND {} RETURNING l.id,l.record_kind,l.record_id", to_person(3)),
-            &[&tenant, &document, &person],
+            &[&tenant, &document, &people],
         ).await?.iter().map(|row| Change {
             kind: LINK_RECORD.into(), id: row.get(0),
             old: json!({"document_id":document,"record":{"kind":row.get::<_,String>(1),"id":row.get::<_,String>(2)}}),

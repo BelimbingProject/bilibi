@@ -39,8 +39,8 @@ impl Handler for History {
             let client = client.client();
             let count: i64 = client
                 .query_one(
-                    "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=$1 AND auditable_type=ANY($2) AND auditable_id=$3",
-                    &[&scope.tenant(), &person_kinds()?, &subject.person.get().to_string()],
+                    "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=$1 AND auditable_type=ANY($2) AND auditable_id=ANY($3)",
+                    &[&scope.tenant(), &person_kinds()?, &subject.people.keys()],
                 )
                 .await?
                 .get(0);
@@ -64,15 +64,15 @@ impl Handler for History {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let kinds = person_kinds()?;
-            let id = subject.person.get().to_string();
+            let ids = subject.people.keys();
             let (mut rows, mut after) = (Vec::new(), 0_i64);
             loop {
                 let page = client
                     .query(
                         "SELECT id,event,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),old_values,new_values \
-                         FROM base_audit_mutations WHERE tenant_id=$1 AND auditable_type=ANY($2) AND auditable_id=$3 AND id>$4 \
+                         FROM base_audit_mutations WHERE tenant_id=$1 AND auditable_type=ANY($2) AND auditable_id=ANY($3) AND id>$4 \
                          ORDER BY id LIMIT $5",
-                        &[&scope.tenant(), &kinds, &id, &after, &PAGE],
+                        &[&scope.tenant(), &kinds, &ids, &after, &PAGE],
                     )
                     .await?;
                 let done = (page.len() as i64) < PAGE;

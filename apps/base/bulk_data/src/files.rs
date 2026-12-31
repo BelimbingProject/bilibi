@@ -397,15 +397,15 @@ impl Owner for RunFiles {
                 Some(id) => ("base_bulk_data_exports", id),
                 None => ("base_bulk_data_runs", subject),
             };
-            let (Ok(id), Some(person)) = (id.parse::<i64>(), grant.person()) else {
+            let (Ok(id), Some(people)) = (id.parse::<i64>(), grant.people()) else {
                 return Ok(false);
             };
             Ok(client
                 .query_opt(
                     &format!(
-                        "SELECT 1 FROM {table} WHERE tenant_id=$1 AND id=$2 AND $3=ANY(erased_for)"
+                        "SELECT 1 FROM {table} WHERE tenant_id=$1 AND id=$2 AND erased_for && $3"
                     ),
-                    &[&grant.tenant(), &id, &person.get()],
+                    &[&grant.tenant(), &id, &people.ids()],
                 )
                 .await?
                 .is_some())

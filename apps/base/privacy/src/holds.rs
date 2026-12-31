@@ -113,9 +113,24 @@ impl HoldSession for Session {
         persons: &'a [i64],
     ) -> HandlerFuture<'a, BTreeMap<i64, i64>> {
         Box::pin(async move {
+            // Compared by survivor: merged contacts are one person, whichever
+            // of their records the hold or the caller names.
+            let survivors = Records::survivors_sql();
+            let survivor = |id: &str| {
+                format!(
+                    "coalesce((SELECT r.to_id FROM ({survivors}) r WHERE r.tenant_id=$1 AND r.kind='person' AND r.from_id={id}::text),{id}::text)"
+                )
+            };
             Ok(client
                 .query(
-                    "SELECT person_id,id FROM base_privacy_holds WHERE tenant_id=$1 AND released_at IS NULL AND person_id=ANY($2)",
+                    &format!(
+                        "SELECT p.id,min(h.id) FROM unnest($2::bigint[]) p(id) \
+                         JOIN base_privacy_holds h ON h.tenant_id=$1 AND h.released_at IS NULL \
+                         AND (h.person_id IS NOT NULL OR h.record_kind='person') \
+                         AND {}={} GROUP BY p.id",
+                        survivor("coalesce(h.person_id,h.record_id)"),
+                        survivor("p.id")
+                    ),
                     &[&self.tenant, &persons],
                 )
                 .await?
@@ -131,6 +146,10 @@ impl HoldSession for Session {
         ids: &'a [i64],
     ) -> HandlerFuture<'a, BTreeMap<i64, i64>> {
         Box::pin(async move {
+            // A held contact holds the person.
+            if kind == "person" {
+                return self.persons(client, ids).await;
+            }
             Ok(client
                 .query(
                     "SELECT record_id,id FROM base_privacy_holds WHERE tenant_id=$1 AND released_at IS NULL AND record_kind=$2 AND record_id=ANY($3)",

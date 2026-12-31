@@ -7,6 +7,7 @@
 use crate::{
     bundle::Bundle,
     holds,
+    people::people,
     requests::{RequestView, BOUND},
     runner::Answer,
     Privacy, REQUEST_APPROVE, REQUEST_VIEW,
@@ -15,8 +16,8 @@ use askama::Template;
 use bilibi_artifacts::{HtmlFuture, HtmlOwner, Operation, Owner, PdfOptions, Reference, Retention};
 use bilibi_authz::authorize_proof;
 use bilibi_database::{Db, Error, MutationTransaction, Result};
-use bilibi_party_ids::{OrganisationId, PersonId};
-use bilibi_personal_data::{Erasure, File, FileRef, KeptReason};
+use bilibi_party_ids::OrganisationId;
+use bilibi_personal_data::{Erasure, File, FileRef, KeptReason, People};
 use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -143,8 +144,8 @@ impl Owner for RequestDocuments {
         subject: &'a str,
     ) -> ProofFuture<'a, bool> {
         Box::pin(async move {
-            let (Some(person), Some(id)) = (
-                grant.person(),
+            let (Some(people), Some(id)) = (
+                grant.people(),
                 subject
                     .strip_prefix("request:")
                     .and_then(|id| id.parse::<i64>().ok())
@@ -154,8 +155,8 @@ impl Owner for RequestDocuments {
             };
             Ok(client
                 .query_opt(
-                    "SELECT 1 FROM base_privacy_requests WHERE tenant_id=$1 AND id=$2 AND person_id=$3",
-                    &[&grant.tenant(), &id, &person.get()],
+                    "SELECT 1 FROM base_privacy_requests WHERE tenant_id=$1 AND id=$2 AND (person_id=ANY($3) OR people && $3)",
+                    &[&grant.tenant(), &id, &people.ids()],
                 )
                 .await?
                 .is_some())
@@ -291,9 +292,10 @@ pub(crate) async fn export(
     scope: &Scope,
     request: &RequestView,
 ) -> Result<String> {
+    let people = people(&**db.get().await?, scope.tenant(), request).await?;
     let grant = privacy
         .issuer
-        .disclosure(scope.tenant(), request.id, request.person);
+        .disclosure(scope.tenant(), request.id, people);
     let (limit, rows, unmounted) = {
         let client = db.get().await?;
         let limit = privacy
@@ -592,7 +594,7 @@ pub(crate) async fn discard_export(
     }
 }
 
-/// Deletes every export of every request about `person`, under the
+/// Deletes every export of every request about the person, under the
 /// erasure's grant (an earlier access request may be filed under another
 /// company): found by each request's Artifacts subject, so an export stored
 /// by a finish attempt that never filed it goes too (#562). Deleting one
@@ -602,14 +604,14 @@ pub(crate) async fn delete_exports(
     db: &mut Db,
     scope: &Scope,
     grant: &Erasure,
-    person: PersonId,
+    people: &People,
 ) -> Result<()> {
     let requests: Vec<i64> = db
         .get()
         .await?
         .query(
-            "SELECT id FROM base_privacy_requests WHERE tenant_id=$1 AND person_id=$2 AND kind<>'erasure' ORDER BY id",
-            &[&scope.tenant(), &person.get()],
+            "SELECT id FROM base_privacy_requests WHERE tenant_id=$1 AND (person_id=ANY($2) OR people && $2) AND kind<>'erasure' ORDER BY id",
+            &[&scope.tenant(), &people.ids()],
         )
         .await?
         .iter()

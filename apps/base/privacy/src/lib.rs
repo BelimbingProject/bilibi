@@ -15,6 +15,7 @@ mod due;
 mod holds;
 mod masking;
 mod names;
+mod people;
 mod person_choice;
 mod portal;
 mod record_choice;
@@ -551,6 +552,7 @@ inventory::submit! {
             ("base-privacy-008-request-jobs", include_str!("../migrations/008-request-jobs.sql")),
             ("base-privacy-009-request-repairs", include_str!("../migrations/009-request-repairs.sql")),
             ("base-privacy-010-portal-source", include_str!("../migrations/010-portal-source.sql")),
+            ("base-privacy-011-merged-contacts", include_str!("../migrations/011-merged-contacts.sql")),
         ],
         services: &[
             Service { id: SERVICE, factory: |services| Ok(Arc::new(build(services)?)) },

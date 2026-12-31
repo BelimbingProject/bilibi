@@ -50,6 +50,24 @@ impl PrincipalProvider for UserDirectory {
             Ok(rows.iter().map(|row| row.get(0)).collect())
         })
     }
+    /// As the personal-data store finds them; one already anonymised holds
+    /// nothing more.
+    fn of_people<'a>(
+        &'a self,
+        client: &'a dyn DirectoryClient,
+        scope: &'a Scope,
+        people: &'a [i64],
+    ) -> DirectoryFuture<'a, Vec<i64>> {
+        Box::pin(async move {
+            let rows = client
+                .query(
+                    "SELECT id FROM users WHERE tenant_id=$1 AND person_id=ANY($2) AND anonymised_at IS NULL ORDER BY id",
+                    &[&scope.tenant(), &people],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+    }
     /// A reader opens an account page under the account detail page's rule.
     fn pages<'a>(
         &'a self,

@@ -191,22 +191,22 @@ impl Handler for Store {
         Box::pin(async move {
             let client = client.client();
             let tenant = scope.tenant();
-            let person = subject.person.get();
+            let people = subject.people.ids();
             let (emails, phones) = identifiers(subject);
             let counts = client
                 .query_one(
                     &format!(
                         "SELECT \
-                         (SELECT count(*) FROM core_consent_decisions WHERE tenant_id=$1 AND person_id=$4), \
+                         (SELECT count(*) FROM core_consent_decisions WHERE tenant_id=$1 AND person_id=ANY($4)), \
                          (SELECT count(*) FROM core_consent_decisions WHERE tenant_id=$1 AND {MATCH}), \
-                         (SELECT count(*) FROM core_consent_current WHERE tenant_id=$1 AND person_id=$4), \
+                         (SELECT count(*) FROM core_consent_current WHERE tenant_id=$1 AND person_id=ANY($4)), \
                          (SELECT count(*) FROM core_consent_current WHERE tenant_id=$1 AND {MATCH}), \
-                         (SELECT count(*) FROM core_consent_suppressions WHERE tenant_id=$1 AND person_id=$4), \
+                         (SELECT count(*) FROM core_consent_suppressions WHERE tenant_id=$1 AND person_id=ANY($4)), \
                          (SELECT count(*) FROM core_consent_suppressions WHERE tenant_id=$1 AND {MATCH}), \
-                         (SELECT count(*) FROM core_consent_log WHERE tenant_id=$1 AND person_id=$4), \
+                         (SELECT count(*) FROM core_consent_log WHERE tenant_id=$1 AND person_id=ANY($4)), \
                          (SELECT count(*) FROM core_consent_log WHERE tenant_id=$1 AND {MATCH})"
                     ),
-                    &[&tenant, &emails, &phones, &person],
+                    &[&tenant, &emails, &phones, &people],
                 )
                 .await?;
             let kinds = [
@@ -289,9 +289,9 @@ impl Handler for Store {
             grant.check_subject(scope, subject)?;
             let tenant = scope.tenant();
             let addresses = confirmed_addresses(client, tenant, subject).await?;
-            let params: [&(dyn ToSql + Sync); 3] = [&tenant, &subject.person.get(), &addresses];
+            let params: [&(dyn ToSql + Sync); 3] = [&tenant, &subject.people.ids(), &addresses];
             const OF: &str =
-                "tenant_id=$1 AND (person_id=$2 OR (person_id IS NULL AND address=ANY($3)))";
+                "tenant_id=$1 AND (person_id=ANY($2) OR (person_id IS NULL AND address=ANY($3)))";
             let all = |sql: String| async move {
                 let row = client.query_one(&sql, &params).await?;
                 Ok::<Value, Error>(row.get(0))
@@ -342,23 +342,23 @@ impl Handler for Store {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let tenant = scope.tenant();
-            let person = subject.person.get();
+            let people = subject.people.ids();
             let addresses = confirmed_addresses(tx.sql(), tenant, subject).await?;
             let mut erased = Erased::default();
             anonymise(
-                tx, grant, holds, tenant, person, &addresses, &mut erased, DECISION_RECORD, &DECISION_FIELDS,
-                "SELECT id,address,evidence FROM core_consent_decisions WHERE tenant_id=$1 AND (person_id=$2 OR (person_id IS NULL AND address=ANY($3))) ORDER BY id FOR UPDATE",
+                tx, grant, holds, tenant, &people, &addresses, &mut erased, DECISION_RECORD, &DECISION_FIELDS,
+                "SELECT id,address,evidence FROM core_consent_decisions WHERE tenant_id=$1 AND (person_id=ANY($2) OR (person_id IS NULL AND address=ANY($3))) ORDER BY id FOR UPDATE",
                 "UPDATE core_consent_decisions SET address=NULL,evidence=NULL,erased_at=now() WHERE tenant_id=$1 AND id=ANY($2)",
             )
             .await?;
             anonymise(
-                tx, grant, holds, tenant, person, &addresses, &mut erased, LOG_RECORD, &LOG_FIELDS,
-                "SELECT id,address,key FROM core_consent_log WHERE tenant_id=$1 AND (person_id=$2 OR (person_id IS NULL AND address=ANY($3))) ORDER BY id FOR UPDATE",
+                tx, grant, holds, tenant, &people, &addresses, &mut erased, LOG_RECORD, &LOG_FIELDS,
+                "SELECT id,address,key FROM core_consent_log WHERE tenant_id=$1 AND (person_id=ANY($2) OR (person_id IS NULL AND address=ANY($3))) ORDER BY id FOR UPDATE",
                 "UPDATE core_consent_log SET address=NULL,key='[erased]',erased_at=now() WHERE tenant_id=$1 AND id=ANY($2)",
             )
             .await?;
             current(tx, grant, holds, tenant, &addresses, &mut erased).await?;
-            suppressions(tx, grant, holds, tenant, person, &addresses, &mut erased).await?;
+            suppressions(tx, grant, holds, tenant, &people, &addresses, &mut erased).await?;
             Ok(erased)
         })
     }
@@ -390,13 +390,13 @@ fn change(kind: &str, id: i64, fields: &[&str], row: &Row) -> Change {
 
 /// Clears `fields` of the subject's rows of one kind that still hold a value,
 /// keeping held rows. `select` reads `id` and the fields for `$1` tenant, `$2`
-/// person and `$3` addresses; `update` clears them for `$1` tenant, `$2` ids.
+/// the person's contact records and `$3` addresses; `update` clears them for `$1` tenant, `$2` ids.
 async fn anonymise(
     tx: &mut MutationTransaction<'_>,
     grant: &Erasure,
     holds: &Holds,
     tenant: i64,
-    person: i64,
+    people: &[i64],
     addresses: &[String],
     erased: &mut Erased,
     kind: &'static str,
@@ -406,7 +406,7 @@ async fn anonymise(
 ) -> Result<()> {
     let rows = tx
         .sql()
-        .query(select, &[&tenant, &person, &addresses])
+        .query(select, &[&tenant, &people, &addresses])
         .await?;
     let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
     let held = holds.records(tx.sql(), grant, kind, &ids).await?;
@@ -509,7 +509,7 @@ async fn suppressions(
     grant: &Erasure,
     holds: &Holds,
     tenant: i64,
-    person: i64,
+    people: &[i64],
     addresses: &[String],
     erased: &mut Erased,
 ) -> Result<()> {
@@ -517,8 +517,8 @@ async fn suppressions(
         .sql()
         .query(
             "SELECT id,address,evidence,lift_reason,lifted_at IS NULL FROM core_consent_suppressions \
-             WHERE tenant_id=$1 AND (person_id=$2 OR (person_id IS NULL AND address=ANY($3))) ORDER BY id FOR UPDATE",
-            &[&tenant, &person, &addresses],
+             WHERE tenant_id=$1 AND (person_id=ANY($2) OR (person_id IS NULL AND address=ANY($3))) ORDER BY id FOR UPDATE",
+            &[&tenant, &people, &addresses],
         )
         .await?;
     let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();

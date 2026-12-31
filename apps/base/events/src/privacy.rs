@@ -107,8 +107,8 @@ async fn linked(
         };
         let rows = client
             .query(
-                "SELECT id,name FROM base_events WHERE tenant_id=$1 AND name=$2 AND payload #>> $3::text[] = $4 AND id>$5 ORDER BY id LIMIT $6",
-                &[&scope.tenant(), name, &path(pointer), &subject.person.get().to_string(), &after, &limit],
+                "SELECT id,name FROM base_events WHERE tenant_id=$1 AND name=$2 AND payload #>> $3::text[] = ANY($4) AND id>$5 ORDER BY id LIMIT $6",
+                &[&scope.tenant(), name, &path(pointer), &subject.people.keys(), &after, &limit],
             )
             .await?;
         found.extend(rows.iter().map(|row| (row.get(0), row.get(1))));
@@ -136,8 +136,8 @@ impl Handler for Payloads {
                 };
                 by_person += client
                     .query_one(
-                        "SELECT count(*) FROM base_events WHERE tenant_id=$1 AND name=$2 AND payload #>> $3::text[] = $4",
-                        &[&scope.tenant(), name, &path(pointer), &subject.person.get().to_string()],
+                        "SELECT count(*) FROM base_events WHERE tenant_id=$1 AND name=$2 AND payload #>> $3::text[] = ANY($4)",
+                        &[&scope.tenant(), name, &path(pointer), &subject.people.keys()],
                     )
                     .await?
                     .get::<_, i64>(0);
