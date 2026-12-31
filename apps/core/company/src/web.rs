@@ -22,6 +22,7 @@ mod state;
 mod views;
 use crate::{lifecycle::Operation, list_fields::SearchFields, FieldError, Params};
 use bilibi_agent_api::page::{Call, PageContracts};
+use bilibi_authz::RecordPanel;
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::KeptColumns;
 use bilibi_grid::{PageColumns, PageViews};
@@ -51,42 +52,10 @@ pub struct Pages {
     pub facts: Arc<bilibi_ports::Ports>,
     pub record_panels: Vec<RecordPanel>,
 }
-/// A panel another module contributes for a company record (Address's
+/// The panels other modules contribute for a company record (Address's
 /// `company.addresses`), discovered so Company imports none of them.
-#[derive(Clone)]
-pub struct RecordPanel {
-    anchor: String,
-    slot: &'static str,
-    embed: &'static str,
-    access: bilibi_module_registry::contributions::Access,
-}
-/// Embeds whose context is `Record { kind: "core/company" }`. The host
-/// reauthorizes each on mount, event and refresh; this only decides whether
-/// to place its anchor.
 pub fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
-    use bilibi_module_registry::contributions::{Embed, EmbedContext, EMBEDS};
-    let mut panels = Vec::new();
-    for entry in inventory::iter::<bilibi_module_registry::Contribution>
-        .into_iter()
-        .filter(|entry| entry.consumer == EMBEDS)
-    {
-        let embed = entry.get::<Embed>()?;
-        if matches!(
-            embed.context,
-            EmbedContext::Record {
-                kind: "core/company"
-            }
-        ) {
-            panels.push(RecordPanel {
-                anchor: format!("company-panel-{}", entry.id.replace(['.', '/'], "-")),
-                slot: embed.slot,
-                embed: entry.id,
-                access: embed.access,
-            });
-        }
-    }
-    panels.sort_by(|a, b| a.embed.cmp(b.embed));
-    Ok(panels)
+    bilibi_authz::record_panels("core/company", "company-panel")
 }
 fn record_id(request: &PageRequest<'_, Scope>) -> Result<i64> {
     request

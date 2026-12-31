@@ -172,6 +172,22 @@ A `CatalogField` may declare alternate restriction identities for the same recor
 
 The web host marks a load with `bilibi_database::page_load::during`; [`page_load.rs`](../database/src/page_load.rs) holds when an answer may be used again. Proof: `apps/web/examples/page-load-answers.rs`.
 
+## What a page shows
+
+**To decide whether a page, panel or search hit appears for a reader, prove the reader once with `ProvenViewer` and ask it. It is display only: the route, panel or operation authorizes again when used.**
+
+| You need | Use |
+| --- | --- |
+| Any page or panel, by its `Access` | `ProvenViewer::prove(client, scope)`, then `viewer.admits(access)` |
+| The same, without operator and owner reads nothing asks for | `ProvenViewer::prove_for(client, scope, accesses)`; judge only those accesses with it |
+| The panels other modules contribute to your record page | `record_panels(kind, prefix)` in your service factory, then `admitted_panels(client, scope, &panels)` on each load and `panel.spec(path)` for the host |
+
+- A refusal hides the item. Any other error, such as a session that has ended, is returned.
+- Nothing is written to the decision log.
+- `record_panels` returns the panels registered for exactly `kind`, never those registered for every kind (`*`).
+
+Proof: `apps/web/examples/page-load-answers.rs` compares every capability, the operator and the owner with their own checks for each account.
+
 ## Company and engagement assignments
 
 Give a role for one company and, when needed, a limited period on the account's Roles & Permissions card. The same role can have separate assignments in several companies. Each assignment keeps its purpose and inclusive start/end dates. Dates are days where the assignment's company works, or its tenant for a tenant-wide one ([Company days](../datetime/README.md#company-days)); access ends after the end date, without a scheduled job. Future and expired assignments remain visible for inspection and removal.

@@ -832,3 +832,58 @@ inventory::submit! { Consumer::new::<PageWrites>(PAGE_WRITES, "base/module_regis
 /// Host-owned browser actions that do not dispatch through live page services.
 pub const HOST_WRITES: &str = "base/module_registry.host_writes";
 inventory::submit! { Consumer::new::<PageWrites>(HOST_WRITES, "base/module_registry", validate_page_writes) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HELD: &str = "held";
+    const MISSING: &str = "missing";
+
+    /// Whether each viewer sees a page: nobody special, the operator, the owner.
+    fn seen(access: Access) -> [bool; 3] {
+        let capabilities = BTreeSet::from([HELD]);
+        [(false, false), (true, false), (false, true)].map(|(operator, owner)| {
+            access.admits(&Viewer {
+                capabilities: &capabilities,
+                operator,
+                owner,
+            })
+        })
+    }
+
+    #[test]
+    fn a_capability_shows_only_to_who_holds_it() {
+        assert_eq!(seen(Access::SignedIn), [true; 3]);
+        for access in [Access::Capability, Access::Portal] {
+            assert_eq!(seen(access(HELD)), [true; 3]);
+            assert_eq!(seen(access(MISSING)), [false; 3]);
+        }
+        assert_eq!(seen(Access::AnyOf(&[MISSING, HELD])), [true; 3]);
+        assert_eq!(seen(Access::AnyOf(&[MISSING])), [false; 3]);
+        assert_eq!(seen(Access::AnyOf(&[])), [false; 3]);
+    }
+
+    #[test]
+    fn operator_and_owner_pages_show_only_to_the_proved() {
+        assert_eq!(seen(Access::Operator), [false, true, false]);
+        assert_eq!(seen(Access::OperatorCapability(HELD)), [false, true, false]);
+        assert_eq!(seen(Access::OperatorCapability(MISSING)), [false; 3]);
+        assert_eq!(seen(Access::Owner), [false, false, true]);
+    }
+
+    #[test]
+    fn step_up_shows_as_its_inner_access_and_never_wraps_another() {
+        const OWNER: Access = Access::Owner;
+        const STEPPED: Access = Access::StepUp {
+            operation: "change",
+            inner: &OWNER,
+        };
+        assert_eq!(seen(STEPPED), seen(OWNER));
+        let twice = Access::StepUp {
+            operation: "change",
+            inner: &STEPPED,
+        };
+        assert_eq!(seen(twice), [false; 3]);
+    }
+}

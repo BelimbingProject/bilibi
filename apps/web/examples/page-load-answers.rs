@@ -4,20 +4,76 @@
 //! company, with all of them asking in the same load; a permission removed
 //! while a page loads counts from the next load; a write inside a load asks
 //! again in its transaction; and a decision, allowed or denied, is logged once
-//! in a load, and every time outside one. Explicit disposable DB with the walkthrough fixture
-//! only; exits non-zero when a check does not hold.
+//! in a load, and every time outside one. What a page shows (`ProvenViewer`) is
+//! what each capability, operator and owner check says on its own, and the
+//! company page and appearance settings place a contributed panel only for a
+//! reader who qualifies, without logging a decision. Explicit disposable DB
+//! with the walkthrough fixture only; exits non-zero when a check does not
+//! hold.
 //!
 //! BILIBI_PAGE_LOAD_ANSWERS=disposable cargo run -p bilibi-web --example page-load-answers
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_database::{page_load, Db, Error, MutationBoundary};
+use bilibi_module_registry::{
+    contributions::{Access, Contribution, Embed, EmbedContext, EMBEDS},
+    Layer, Module, Provenance, Service,
+};
 use bilibi_tenancy::Scope;
-use std::sync::Arc;
+use bilibi_ui::page::{LiveInput, LiveRequest, Page, PageFuture, PageRequest, PageService};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const KEY: &str = bilibi_company::VIEW;
 const VIEWER: i64 = 2;
+
+/// Held by the administrator alone.
+const SELDOM: &str = "admin.user.sso.manage";
+const PANELS: &str = "extensions/page_load_reference";
+const PANEL_PAGES: &str = "extensions/page_load_reference.pages";
+
+/// Panels of every guarded access on the two pages. Only their anchors are
+/// looked at, so nothing here is ever drawn.
+struct Undrawn;
+impl Page<Scope, Error> for Undrawn {
+    fn render<'a>(&'a self, _: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+        Box::pin(async { Err(Error::NotFound) })
+    }
+}
+inventory::submit! {
+    Module {
+        id: PANELS, layer: Layer::Extensions, dependencies: &["base/ui"], migrations: &[],
+        services: &[Service {
+            id: PANEL_PAGES,
+            factory: |_| Ok(Arc::new(PageService::<Scope, Error>(Arc::new(Undrawn)))),
+        }],
+    }
+}
+macro_rules! panels {
+    ($($page:literal, $slot:literal, $kind:literal;)*) => { $(
+        panels!($page, "capability", $slot, $kind, Access::Capability(SELDOM));
+        panels!($page, "any_of", $slot, $kind, Access::AnyOf(&[SELDOM]));
+        panels!($page, "step_up", $slot, $kind, Access::StepUp { operation: "base.privacy.erasure.approve", inner: &Access::Capability(SELDOM) });
+        panels!($page, "operator", $slot, $kind, Access::Operator);
+        panels!($page, "operator_capability", $slot, $kind, Access::OperatorCapability(SELDOM));
+        panels!($page, "owner", $slot, $kind, Access::Owner);
+    )* };
+    ($page:literal, $name:literal, $slot:literal, $kind:literal, $access:expr) => {
+        inventory::submit! {
+            Contribution::new(EMBEDS, concat!("extensions/page_load_reference.", $page, ".", $name), Provenance { module: PANELS, source: file!(), line: line!() }, &Embed {
+                slot: $slot, context: EmbedContext::Record { kind: $kind }, service: PANEL_PAGES, operation: "panel", access: $access,
+            })
+        }
+    };
+}
+panels! {
+    "company", "company.page_load_reference", "core/company";
+    "appearance", "settings.appearance", "settings.appearance";
+}
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -70,6 +126,155 @@ async fn verdicts(db: &Db, scope: &Scope) -> Result<Vec<String>, Failure> {
     });
     found.push(format!("works in {companies:?}, withheld {restricted:?}"));
     Ok(found)
+}
+
+fn proven(error: Option<Error>) -> Result<bool, Error> {
+    match error {
+        None => Ok(true),
+        Some(Error::Forbidden) => Ok(false),
+        Some(error) => Err(error),
+    }
+}
+
+/// The two pages place each reference panel exactly for who qualifies by the
+/// panel's own checks. `placed` gathers both answers for every panel.
+async fn placed_panels(
+    app: &bilibi_web::App,
+    db: &mut Db,
+    scopes: &[(&str, Scope)],
+    stage: &str,
+    placed: &mut BTreeSet<(String, bool)>,
+) -> Result<(), Failure> {
+    const LOGGED: &str = "SELECT count(*) FROM authz_decision_log";
+    // Company 1 is another tenant's to `manager@other`.
+    for (account, scope) in scopes.iter().filter(|one| one.0 != "manager@other") {
+        let (holds, operator, owner) = {
+            let client = &**db.get().await?;
+            (
+                bilibi_authz::holds(client, scope, SELDOM).await?,
+                proven(bilibi_tenancy::prove_operator(client, scope).await.err())?,
+                proven(bilibi_tenancy::prove_owner(client, scope).await.err())?,
+            )
+        };
+        for (page, service, operation, id) in [
+            ("company", "core/company.pages", "detail", Some("1")),
+            ("appearance", "core/user.pages", "appearance", None),
+        ] {
+            let pages = app.services.get::<PageService<Scope, Error>>(service)?;
+            let path: HashMap<String, String> = id
+                .map(|id| ("id".to_owned(), id.to_owned()))
+                .into_iter()
+                .collect();
+            let before: i64 = db.get().await?.query_one(LOGGED, &[]).await?.get(0);
+            let mut state = pages
+                .0
+                .mount(PageRequest {
+                    operation,
+                    scope: Some(scope),
+                    path: &path,
+                    query: &HashMap::new(),
+                    body: &[],
+                    framed: false,
+                    db: &mut *db,
+                })
+                .await?
+                .ok_or("the page is live")?;
+            state
+                .update(LiveRequest {
+                    scope,
+                    credential: "",
+                    input: LiveInput::Refresh,
+                    db: &mut *db,
+                })
+                .await?;
+            let after: i64 = db.get().await?.query_one(LOGGED, &[]).await?.get(0);
+            let shown: BTreeSet<String> = state.panels().into_iter().map(|p| p.embed).collect();
+            for (name, qualifies) in [
+                ("capability", holds),
+                ("any_of", holds),
+                ("step_up", holds),
+                ("operator", operator),
+                ("operator_capability", operator && holds),
+                ("owner", owner),
+            ] {
+                let panel = format!("{PANELS}.{page}.{name}");
+                if shown.contains(&panel) != qualifies {
+                    return Err(format!(
+                        "FAIL: {stage}, {account}: {panel} is {}",
+                        if qualifies { "hidden" } else { "shown" }
+                    )
+                    .into());
+                }
+                placed.insert((panel, qualifies));
+            }
+            if page == "appearance" && after != before {
+                return Err(format!("FAIL: {stage}, {account}: {page} logged a decision").into());
+            }
+        }
+        println!("PASS: {stage}, {account}: both pages place only the panels they qualify for");
+    }
+    Ok(())
+}
+
+/// What a page may show each account is what every check says on its own.
+async fn shown(
+    db: &Db,
+    scopes: &[(&str, Scope)],
+    stage: &str,
+    operators: &[&str],
+    owners: &[&str],
+) -> Result<(), Failure> {
+    use bilibi_authz::ProvenViewer;
+    let client = &**db.get().await?;
+    let mut standings = Vec::new();
+    for (account, scope) in scopes {
+        let viewer = ProvenViewer::prove(client, scope).await?;
+        let operator = proven(bilibi_tenancy::prove_operator(client, scope).await.err())?;
+        let owner = proven(bilibi_tenancy::prove_owner(client, scope).await.err())?;
+        let (mut seen, mut hidden) = (0, 0);
+        for key in bilibi_authz::vocabulary()?.capabilities.keys() {
+            let holds = bilibi_authz::holds(client, scope, key).await?;
+            if viewer.admits(Access::Capability(key)) != holds
+                || viewer.admits(Access::OperatorCapability(key)) != (operator && holds)
+            {
+                return Err(format!("FAIL: {stage}, {account}: {key} shows wrongly").into());
+            }
+            *if holds { &mut seen } else { &mut hidden } += 1;
+        }
+        prove(
+            &format!("{stage}, {account}: {seen} capabilities show and {hidden} do not"),
+            seen > 0
+                && hidden > 0
+                && viewer.admits(Access::SignedIn)
+                && viewer.admits(Access::Operator) == operator
+                && viewer.admits(Access::Owner) == owner,
+        )?;
+        for kind in ["core/company", "core/person", "core/product"] {
+            let panels = bilibi_authz::record_panels(kind, "panel")?;
+            let admitted = bilibi_authz::admitted_panels(client, scope, &panels).await?;
+            let admitted: Vec<_> = admitted.into_iter().map(|panel| panel.embed).collect();
+            let expected: Vec<_> = panels
+                .iter()
+                .filter(|panel| viewer.admits(panel.access))
+                .map(|panel| panel.embed)
+                .collect();
+            if admitted != expected {
+                return Err(format!("FAIL: {stage}, {account}: panels of {kind}").into());
+            }
+        }
+        standings.push((*account, operator, owner));
+    }
+    let named = |test: fn(&(&str, bool, bool)) -> bool| -> Vec<&str> {
+        standings
+            .iter()
+            .filter(|one| test(one))
+            .map(|one| one.0)
+            .collect()
+    };
+    prove(
+        &format!("{stage}: operator {operators:?}, owner {owners:?}"),
+        named(|one| one.1) == operators && named(|one| one.2) == owners,
+    )
 }
 
 struct Proof<'a> {
@@ -365,6 +570,32 @@ async fn main() -> Result<(), Failure> {
         Ok::<_, Failure>(())
     })
     .await?;
+
+    let operators = ["admin", "manager", "viewer", "staff", "admin as viewer"];
+    let mut placed = BTreeSet::new();
+    shown(&db, &scopes, "operator tenant", &operators, &[]).await?;
+    placed_panels(&app, &mut db, &scopes, "operator tenant", &mut placed).await?;
+    db.get().await?.batch_execute(
+        "INSERT INTO user_bootstrap(id,tenant_name,company_name,company_code,admin_email,tenant_id,user_id,company_id) VALUES(1,'Tenant','Company','COMPANY','admin@example.test',1,4,1);",
+    ).await?;
+    shown(&db, &scopes, "with an owner", &operators, &["admin"]).await?;
+    placed_panels(&app, &mut db, &scopes, "with an owner", &mut placed).await?;
+    db.get()
+        .await?
+        .batch_execute("DELETE FROM platform_operator;")
+        .await?;
+    shown(&db, &scopes, "customer tenant", &[], &[]).await?;
+    placed_panels(&app, &mut db, &scopes, "customer tenant", &mut placed).await?;
+    prove(
+        "each of the 12 panels was shown to one reader and hidden from another",
+        placed.len() == 24,
+    )?;
+    db.get()
+        .await?
+        .batch_execute(
+            "DELETE FROM user_bootstrap; INSERT INTO platform_operator(tenant_id) VALUES(1);",
+        )
+        .await?;
 
     let mut proof = Proof {
         db,

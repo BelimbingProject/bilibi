@@ -166,6 +166,38 @@ pub(crate) fn label(v: &str) -> bool {
     !v.trim().is_empty() && v.len() <= 255 && !v.contains('\0')
 }
 impl ApprovalPolicy {
+    /// An owner's default rules when one person decides: one step with one
+    /// seat, open to whoever holds the case's first decision capability, and
+    /// never to the person who prepared the record. `stage` and `seat` are
+    /// each a key and its label. Change the fields that differ on the result.
+    pub fn one_seat(
+        case: &crate::ApprovalCase,
+        stage: (&str, &str),
+        seat: (&str, &str),
+        reminder_hours: Option<u32>,
+    ) -> Self {
+        Self {
+            stages: vec![ApprovalStage {
+                key: stage.0.into(),
+                label: stage.1.into(),
+                mode: ApprovalMode::All,
+                seats: vec![ApprovalSeat {
+                    key: seat.0.into(),
+                    label: seat.1.into(),
+                    capability: case.decisions[0].capability.into(),
+                    selector: ApprovalSelector::Capability,
+                    delegation: case.delegation,
+                    reminder_hours,
+                    escalation_hours: None,
+                    escalation: None,
+                }],
+            }],
+            rules: vec![],
+            distinct_stages: case.distinct_stages,
+            approval_reason: case.approval_reason,
+            allow_preparer: false,
+        }
+    }
     pub(crate) fn validate(&self, case: &crate::ApprovalCase) -> Result<()> {
         if self.stages.is_empty()
             || self.stages.len() > 32

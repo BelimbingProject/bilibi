@@ -122,10 +122,11 @@ pub(super) async fn plan_panels(
 ) -> Result<PanelPlan> {
     let mut tab_panels: Vec<(DetailTab, u8, PanelSpec)> = Vec::new();
     let id_text = id.get().to_string();
-    for panel in &pages.person_panels {
-        if !pages.embed_allowed(db, scope, panel.access).await? {
-            continue;
-        }
+    let admitted = {
+        let client = db.get().await?;
+        bilibi_authz::admitted_panels(&**client, scope, &pages.person_panels).await?
+    };
+    for panel in admitted {
         let mut path = HashMap::from([
             ("panel".into(), panel.anchor.clone()),
             ("id".into(), id_text.clone()),
@@ -134,16 +135,7 @@ pub(super) async fn plan_panels(
         // The Person panels also read the person under their own name.
         path.insert("person_id".into(), id_text.clone());
         let (tab, rank) = tab_and_rank(panel.slot);
-        tab_panels.push((
-            tab,
-            rank,
-            PanelSpec {
-                id: panel.anchor.clone(),
-                embed: panel.embed.clone(),
-                path,
-                query: HashMap::new(),
-            },
-        ));
+        tab_panels.push((tab, rank, panel.spec(path)));
     }
     // `person_panels` is already sorted by embed ID; a stable sort by rank
     // orders built-in panels within a tab while keeping tie order deterministic.

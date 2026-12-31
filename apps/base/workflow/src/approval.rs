@@ -156,14 +156,18 @@ pub trait ApprovalAdapter: Send + Sync {
     ) -> OwnerFuture<'a, ApprovalSubject>;
     /// Eligibility of another live account in this company. This is a routing
     /// read, never a replacement for the acting person's owner authorization.
+    /// By default no account may cover: a case that declares `delegation`
+    /// supplies its own.
     fn cover_candidate<'a>(
         &'a self,
-        sql: &'a Transaction<'_>,
-        scope: &'a Scope,
-        company: i64,
-        account: i64,
-        identity: &'a bilibi_tenancy::AccountIdentity,
-    ) -> OwnerFuture<'a, bool>;
+        _sql: &'a Transaction<'_>,
+        _scope: &'a Scope,
+        _company: i64,
+        _account: i64,
+        _identity: &'a bilibi_tenancy::AccountIdentity,
+    ) -> OwnerFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
     fn candidate<'a>(
         &'a self,
         sql: &'a Transaction<'_>,
@@ -180,25 +184,34 @@ pub trait ApprovalAdapter: Send + Sync {
         scope: &'a bilibi_authz::SystemScope,
         subject: &'a Subject,
     ) -> OwnerFuture<'a, ApprovalSubject>;
+    /// Whether `account` holds the relationship `key` to the subject. By
+    /// default every key is invalid: a case that declares `relationships`
+    /// supplies its own.
     fn relationship<'a>(
         &'a self,
-        sql: &'a Transaction<'_>,
-        scope: &'a Scope,
-        subject: &'a Subject,
-        key: &'a str,
-        account: i64,
-    ) -> OwnerFuture<'a, bool>;
+        _sql: &'a Transaction<'_>,
+        _scope: &'a Scope,
+        _subject: &'a Subject,
+        _key: &'a str,
+        _account: i64,
+    ) -> OwnerFuture<'a, bool> {
+        Box::pin(async { Err(Error::Invalid) })
+    }
+    /// Whether this person may record an exception to the owner's business
+    /// control. By default no control may be overridden.
+    fn authorize_control<'a>(
+        &'a self,
+        _sql: &'a Transaction<'_>,
+        _scope: &'a Scope,
+        _subject: &'a Subject,
+        _kind: &'a str,
+        _control_reference: &'a str,
+    ) -> OwnerFuture<'a, ()> {
+        Box::pin(async { Err(Error::Forbidden) })
+    }
     /// Recheck hard business/security floors for all saved decision identities
     /// immediately before final application. Ordinary role removal does not
     /// retrospectively erase a valid historical decision.
-    fn authorize_control<'a>(
-        &'a self,
-        sql: &'a Transaction<'_>,
-        scope: &'a Scope,
-        subject: &'a Subject,
-        kind: &'a str,
-        control_reference: &'a str,
-    ) -> OwnerFuture<'a, ()>;
     fn validate_saved<'a>(
         &'a self,
         sql: &'a Transaction<'_>,
@@ -215,6 +228,24 @@ pub trait ApprovalAdapter: Send + Sync {
         reason: &'a str,
         input: &'a serde_json::Value,
     ) -> OwnerFuture<'a, ()>;
+}
+/// Another account of this tenant as its own live scope, for an owner's
+/// `candidate` and `cover_candidate` to check as that person. `None` when it
+/// cannot sign in now, so it is not eligible.
+pub async fn candidate_scope(
+    authentication: &bilibi_tenancy::Authentication,
+    sql: &Transaction<'_>,
+    scope: &Scope,
+    account: i64,
+) -> Result<Option<Scope>> {
+    match authentication
+        .authenticate(sql, scope.tenant(), account, String::new())
+        .await
+    {
+        Ok(candidate) => Ok(Some(candidate)),
+        Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
