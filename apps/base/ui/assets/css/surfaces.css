@@ -46,6 +46,13 @@
 #app-content:focus-visible {
   outline: none;
 }
+/* A pointer opens the phone menu by focusing the sidebar itself so the
+ * wordmark does not look selected. The sidebar is not a control, so hide
+ * its own focus ring too. */
+#app-sidebar:focus,
+#app-sidebar:focus-visible {
+  outline: none;
+}
 #app-content:has(#workspace) {
   padding: 0.125rem;
 }

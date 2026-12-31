@@ -995,7 +995,13 @@
       this.pinOrderSaves = Promise.resolve();
       this.savedPinOrder = null;
 
-      this.onToggle = () => this.toggleSidebar();
+      // A pointer open must not focus the wordmark: that ring reads as a
+      // selected button around the logo. A keyboard click has no pointer type
+      // and a detail of 0, so focus still moves to the wordmark.
+      this.onToggle = (event) => {
+        const fromPointer = Boolean(event.pointerType) || (event.detail ?? 0) > 0;
+        this.toggleSidebar(fromPointer);
+      };
       this.onBackdrop = () => this.closeDrawer();
       this.onKey = (event) => this.onGlobalKey(event);
       this.onLocation = () => this.applyNavBranches();
@@ -1210,7 +1216,7 @@
       this.apply();
     },
 
-    toggleSidebar() {
+    toggleSidebar(fromPointer = false) {
       if (this.desktop()) {
         this.hidden = !this.hidden;
         write('sidebarHidden', this.hidden ? '1' : '0');
@@ -1221,7 +1227,7 @@
         this.lastFocus = document.activeElement;
         this.drawerOpen = true;
         this.apply();
-        this.focusSidebar();
+        this.focusSidebar(fromPointer);
         return;
       }
       this.apply();
@@ -1920,7 +1926,14 @@
         (node) => !node.hasAttribute('disabled') && node.offsetParent !== null);
     },
 
-    focusSidebar() {
+    // A pointer opens the drawer onto the sidebar itself, which has no ring,
+    // so the wordmark does not look selected. A keyboard open moves focus to
+    // the wordmark, and that control keeps its focus mark.
+    focusSidebar(fromPointer = false) {
+      if (fromPointer) {
+        this.sidebar?.focus({preventScroll: true});
+        return;
+      }
       const nodes = this.focusable();
       (nodes[0] || this.sidebar)?.focus?.();
     },

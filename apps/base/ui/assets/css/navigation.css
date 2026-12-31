@@ -10,13 +10,13 @@
   height: calc(var(--spacing) * 6);
   border-radius: var(--radius-sm);
   color: var(--color-ink-muted);
-  opacity: 0%;
+  opacity: var(--nav-icon-opacity, 1);
   transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to, opacity, box-shadow, transform, translate, scale, rotate, filter, -webkit-backdrop-filter, backdrop-filter, display, content-visibility, overlay, pointer-events;
   transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
   transition-duration: var(--tw-duration, var(--default-transition-duration));
 
-  @media (pointer: coarse) {
-    opacity: var(--nav-icon-opacity, 1);
+  @media (hover: hover) and (pointer: fine) and (min-width: 1024px) {
+    opacity: 0%;
   }
 
   &:hover {
@@ -165,10 +165,11 @@
  * row to 24px even while the link stayed 14px, which is the loose menu the
  * owner saw; keep the box one line tall, and the full tap target on a coarse
  * pointer.
- * On a fine pointer the buttons are hidden until the row is hovered, focused
- * or the page is pinned. They stay out of the row's flow then, so a long name
- * is not cut by a gap for buttons the person cannot see. Below `lg` there is
- * no tile button: the workspace shows one tile, and the tile link does nothing. */
+ * From `lg` on a fine pointer the buttons are hidden until the row is hovered,
+ * focused or the page is pinned. They stay out of the row's flow then, so a
+ * long name is not cut by a gap for buttons the person cannot see. Below `lg`
+ * there is no tile button: the workspace shows one tile, and the tile link
+ * does nothing. */
 .nav-icon-button {
   height: 1rem;
 }
@@ -185,7 +186,20 @@
   }
 }
 
-@media (hover: hover) and (pointer: fine) {
+/* Below `lg` the pin sits in the row, and on a coarse pointer the pin and
+ * the tile do too. A long page name wraps beside those buttons instead of
+ * ending in an ellipsis, and the row grows. From `lg` on a fine pointer the
+ * buttons stay out of the flow until hover, and the row stays one line. */
+@media (max-width: 1023px), (pointer: coarse), (hover: none) {
+  .app-nav-menu .app-nav-label {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (min-width: 1024px) {
   .app-nav-item-row,
   .app-nav-parent {
     position: relative;
@@ -222,9 +236,7 @@
   .app-nav-parent[data-nav-pinned="true"] > .app-nav-parent-link {
     padding-inline-end: calc(var(--spacing) * 6);
   }
-}
 
-@media (hover: hover) and (pointer: fine) and (min-width: 1024px) {
   .app-nav-item-row[data-nav-tileable]:hover > .app-nav-item,
   .app-nav-item-row[data-nav-tileable]:focus-within > .app-nav-item,
   .app-nav-parent[data-nav-tileable]:hover > .app-nav-parent-link,
