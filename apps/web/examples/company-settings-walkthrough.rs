@@ -695,7 +695,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // A list kept as text: the row offers choices, a save with the same
     // choices leaves the text as typed, and nothing stored is dropped.
-    let company_one = HashMap::from([("company".to_owned(), "1".to_owned())]);
+    let company_one = HashMap::from([
+        ("company".to_owned(), "1".to_owned()),
+        ("module".to_owned(), ALPHA_MODULE.to_owned()),
+    ]);
     let no_path = HashMap::new();
     let mut codes_page = pages
         .0
