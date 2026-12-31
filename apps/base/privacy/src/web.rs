@@ -1474,27 +1474,38 @@ impl RequestPage {
                     {
                         format!("Stopped: {}", stopped_because(code))
                     }
-                    _ => "Not answered yet".into(),
+                    _ if progress.state == "pending" => "Not answered yet".into(),
+                    _ => "Not finished".into(),
                 },
-                "pending" if progress.attempts > 0 => format!(
-                    "Retrying ({})",
-                    progress.last_error.as_deref().unwrap_or("failed")
-                ),
+                "pending" if progress.attempts > 0 => match progress.last_error.as_deref() {
+                    Some(code)
+                        if !code.starts_with("cancelled_") && !code.starts_with("discarded_") =>
+                    {
+                        format!("Retrying ({})", finish_reason(code))
+                    }
+                    _ => "Retrying".into(),
+                },
                 "pending" => "Working".into(),
                 "answered" => "Done".into(),
                 "deferred" => "Finishes later".into(),
+                "unmounted"
+                    if progress
+                        .result
+                        .as_ref()
+                        .is_some_and(|result| result.get("actions").is_some()) =>
+                {
+                    "Not finished: no longer installed".into()
+                }
                 "unmounted" => "Not asked: no longer installed".into(),
                 other => other.into(),
             };
-            row.result = if progress.state == "unmounted" {
-                BLANK.into()
-            } else if matches!(request.kind, RequestKind::Access | RequestKind::Portability)
+            row.result = if matches!(request.kind, RequestKind::Access | RequestKind::Portability)
                 && progress.state == "answered"
             {
                 access_summary(&progress.result)
             } else {
                 summary(&display, &progress.result).unwrap_or_else(|| {
-                    if state == "pending" {
+                    if matches!(state, "pending" | "unmounted") {
                         BLANK.into()
                     } else {
                         "No records".into()
