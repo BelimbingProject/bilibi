@@ -15,6 +15,7 @@ use crate::{
     people::{people, Reach},
     person_choice::PersonChoice,
     record_choice::RecordChoice,
+    runner::EVIDENCE_KIND,
     ClassView, ConfirmedRecord, Hold, HoldTarget, Privacy, RequestKind, RequestView,
     RetentionAction, HOLD_MANAGE, REQUEST_APPROVE, REQUEST_RECEIVE, RETENTION_MANAGE,
 };
@@ -984,12 +985,26 @@ fn summary(display: &DisplayContext, result: &Option<Value>) -> String {
     if deleted > 0 {
         parts.push(counted(deleted, "record deleted", "records deleted"));
     }
-    let kept = result
+    let (mut kept, mut history) = (0, 0);
+    for entry in result
         .get("kept")
         .and_then(Value::as_array)
-        .map_or(0, Vec::len);
+        .into_iter()
+        .flatten()
+    {
+        match entry.get("kind").and_then(Value::as_str) {
+            Some(EVIDENCE_KIND) => history += 1,
+            _ => kept += 1,
+        }
+    }
     if kept > 0 {
-        parts.push(counted(kept as i64, "record kept", "records kept"));
+        parts.push(counted(kept, "record kept", "records kept"));
+    }
+    if history > 0 {
+        parts.push(format!(
+            "audit history of {} kept",
+            counted(history, "record", "records")
+        ));
     }
     if let Some(files) = positive(Some(result), "files") {
         parts.push(counted(files, "file", "files"));

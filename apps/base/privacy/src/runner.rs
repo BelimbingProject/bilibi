@@ -29,7 +29,7 @@ use std::sync::Arc;
 pub const STORE_WORKER: &str = "base/privacy-request-store";
 pub const FINISH_WORKER: &str = "base/privacy-request-finish";
 /// The record kind a store's kept audit evidence is listed under.
-const EVIDENCE_KIND: &str = "base/audit.evidence";
+pub(crate) const EVIDENCE_KIND: &str = "base/audit.evidence";
 /// Cleanup a completed erasure still owes because a hold kept records.
 pub(crate) const RESUMPTION_KIND: &str = "base/privacy.resumption";
 /// One finish job per request at a time (with the request ID).
