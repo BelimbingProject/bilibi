@@ -8,7 +8,7 @@ use crate::{
     MANAGE, MAX_FIELDS, VIEW,
 };
 use bilibi_authz::authorize_key;
-use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_database::{page_load::answers, Change, Error, MutationTransaction, Result};
 use bilibi_picklists::{ListInfo, PickLists};
 use bilibi_records::Records;
 use bilibi_settings::{Settings, Target};
@@ -23,6 +23,15 @@ pub const HELP_MAX: usize = 255;
 
 const COLUMNS: &str =
     "id,record_type,key,label,help,kind,picklist,target,parent_field,position,archived_on::text AS archived_on,version,watcher_condition";
+
+/// Active definitions of a set of record types, kept for one page load; a
+/// write forgets it. The set is sorted and deduplicated so two asks for the
+/// same types share one answer.
+#[derive(Eq, Hash, PartialEq)]
+struct DefinedTypes {
+    tenant: i64,
+    record_types: Vec<String>,
+}
 
 /// What a field holds. Fixed when the field is defined.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -411,44 +420,56 @@ impl CustomFields {
         for record_type in record_types {
             self.record_type(record_type)?;
         }
-        let tenant = scope.tenant();
-        let rows = client
-            .query(
-                &format!("SELECT {COLUMNS} FROM base_custom_fields WHERE tenant_id=$1 AND record_type=ANY($2) AND archived_on IS NULL ORDER BY position,id"),
-                &[&tenant, &record_types],
-            )
-            .await?;
-        // A choice field whose pick-list is no longer offered, or a record
-        // field whose kind is no longer mounted, leaves forms, lists and
-        // agents with its module; its definition and the values stay.
-        let mut fields = rows
-            .iter()
-            .map(Definition::from_row)
-            .collect::<Result<Vec<_>>>()?;
-        let lists = if fields.iter().any(|field| field.picklist.is_some()) {
-            self.choice_lists(client, scope).await?
-        } else {
-            Vec::new()
-        };
-        fields.retain(|field| {
-            field
-                .picklist
-                .as_deref()
-                .is_none_or(|key| lists.iter().any(|list| list.key == key))
-                && field
-                    .target
-                    .as_deref()
-                    .is_none_or(|kind| self.records.kind(kind).is_some())
-        });
-        let mut by_type: BTreeMap<String, Vec<Definition>> = BTreeMap::new();
-        for field in fields {
-            by_type
-                .entry(field.record_type.clone())
-                .or_default()
-                .push(field);
-        }
-        by_type.values_mut().for_each(retain_with_parents);
-        Ok(by_type)
+        let mut key: Vec<String> = record_types.iter().map(|one| (*one).to_owned()).collect();
+        key.sort();
+        key.dedup();
+        answers::remember(
+            DefinedTypes {
+                tenant: scope.tenant(),
+                record_types: key,
+            },
+            async {
+                let tenant = scope.tenant();
+                let rows = client
+                    .query(
+                        &format!("SELECT {COLUMNS} FROM base_custom_fields WHERE tenant_id=$1 AND record_type=ANY($2) AND archived_on IS NULL ORDER BY position,id"),
+                        &[&tenant, &record_types],
+                    )
+                    .await?;
+                // A choice field whose pick-list is no longer offered, or a record
+                // field whose kind is no longer mounted, leaves forms, lists and
+                // agents with its module; its definition and the values stay.
+                let mut fields = rows
+                    .iter()
+                    .map(Definition::from_row)
+                    .collect::<Result<Vec<_>>>()?;
+                let lists = if fields.iter().any(|field| field.picklist.is_some()) {
+                    self.choice_lists(client, scope).await?
+                } else {
+                    Vec::new()
+                };
+                fields.retain(|field| {
+                    field
+                        .picklist
+                        .as_deref()
+                        .is_none_or(|key| lists.iter().any(|list| list.key == key))
+                        && field
+                            .target
+                            .as_deref()
+                            .is_none_or(|kind| self.records.kind(kind).is_some())
+                });
+                let mut by_type: BTreeMap<String, Vec<Definition>> = BTreeMap::new();
+                for field in fields {
+                    by_type
+                        .entry(field.record_type.clone())
+                        .or_default()
+                        .push(field);
+                }
+                by_type.values_mut().for_each(retain_with_parents);
+                Ok(by_type)
+            },
+        )
+        .await
     }
 
     async fn one(

@@ -36,7 +36,7 @@ Four steps in the owning module.
     ADD CONSTRAINT companies_custom_fields_object CHECK (jsonb_typeof(custom_fields) = 'object');
    CREATE INDEX companies_custom_fields_idx ON companies USING gin (custom_fields jsonb_path_ops);
    ```
-3. Read the fields a record offers with `CustomFields::active(client, scope, "company")` (service `bilibi_custom_fields::SERVICE`). It needs no custom-field capability: authorize your own page or write first.
+3. Read the fields a record offers with `CustomFields::active(client, scope, "company")` (service `bilibi_custom_fields::SERVICE`). It needs no custom-field capability: authorize your own page or write first. Within one page load the active definitions are read once per record-type set and shared until a write or the load ends ([One page load asks once](../authz/README.md#one-page-load-asks-once)).
 4. Let reports, lists and search reach them: select `custom_fields` in your Grid table's source, declare it `Field::new("custom_fields", "Custom fields", FieldType::String).hidden()`, and contribute where Grid reads them (boot refuses a record type of another module, a second source, or a field that is not hidden text):
 
    ```rust
