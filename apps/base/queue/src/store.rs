@@ -78,6 +78,22 @@ pub async fn states(
     }
     client.query("SELECT id,state,attempt,max_attempts,failure_code,hold_reason FROM base_queue_jobs WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id", &[&tenant,&ids]).await?.into_iter().map(JobStatus::row).collect()
 }
+/// User captured for an owner's tracked job, if it still exists and belongs to
+/// that worker. This grants nothing; the owner authorizes its read first.
+pub async fn user_actor(
+    client: &impl GenericClient,
+    scope: &Scope,
+    id: i64,
+    worker: &str,
+) -> Result<Option<i64>> {
+    Ok(client
+        .query_opt(
+            "SELECT actor_id FROM base_queue_jobs WHERE tenant_id=$1 AND id=$2 AND worker_id=$3 AND actor_kind='user'",
+            &[&scope.tenant(), &id, &worker],
+        )
+        .await?
+        .and_then(|row| row.get(0)))
+}
 /// Whether the job runs as this scope's own account. Like `lookup`, it grants
 /// nothing: the owner authorizes its command first.
 pub async fn runs_as(client: &impl GenericClient, scope: &Scope, id: i64) -> Result<bool> {

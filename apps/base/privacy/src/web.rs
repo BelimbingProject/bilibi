@@ -17,7 +17,7 @@ use crate::{
     record_choice::RecordChoice,
     runner::EVIDENCE_KIND,
     ClassView, ConfirmedRecord, Hold, HoldTarget, Privacy, RequestKind, RequestView,
-    RetentionAction, HOLD_MANAGE, REQUEST_APPROVE, REQUEST_RECEIVE, RETENTION_MANAGE,
+    RetentionAction, HOLD_MANAGE, HOLD_VIEW, REQUEST_APPROVE, REQUEST_RECEIVE, RETENTION_MANAGE,
 };
 use askama::Template;
 use bilibi_agent_api::{
@@ -31,7 +31,7 @@ use bilibi_grid::KeptColumns;
 use bilibi_locale::Locales;
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::{Identifier, Located};
-use bilibi_principal_directory::PrincipalDirectory;
+use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef};
 use bilibi_records::{Records, Reference, Resolved};
 use bilibi_tenancy::{OrganisationSearch, PartyProofs, Scope};
 use bilibi_ui::{
@@ -42,11 +42,11 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome,
-    ConfirmDialog, CreateButton, Fact, Facts, FilterToolbar, FlashMap, FlexRow, FlexTable, Header,
-    Html, IconButton, IconKind, ListColumns, ListSpec, ListState, Modal, NamedKind, PageCounts,
-    Pagination, RecordLink, RecordPicker, SectionHeading, StatusKind, TableEmpty, ToolbarControl,
-    NO_FLASH,
+    params, ActionLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card,
+    ColumnsOutcome, ConfirmDialog, CreateButton, Fact, Facts, FilterToolbar, FlashMap, FlexRow,
+    FlexTable, Header, Html, IconButton, IconKind, ListColumns, ListSpec, ListState, Modal,
+    NamedKind, PageCounts, Pagination, RecordLink, RecordPicker, SectionHeading, StatusKind,
+    TableEmpty, ToolbarControl, NO_FLASH,
 };
 use holds::Holds;
 use serde_json::{json, Value};
@@ -925,18 +925,6 @@ fn stopped_because(code: &str) -> &'static str {
         _ => "its background work was stopped",
     }
 }
-/// What a request waits for when its document could not be filed in its
-/// company (`finish_error` `forbidden`), while it is retried and after.
-fn filing_reason(company: Option<bilibi_tenancy::NamedOrganisation>, stopped: bool) -> String {
-    let archived = company.as_ref().is_some_and(|company| company.archived);
-    let name = company.map_or_else(|| "its company".into(), |company| company.name);
-    match (archived, stopped) {
-        (true, false) => format!("Waiting to finish: {name} is archived. Once it is active again, the next try can finish this request. The person who started it may also need a desk there."),
-        (true, true) => format!("Stopped because {name} is archived. Make it active again, then run this request again. Whoever runs it may also need a desk there."),
-        (false, false) => format!("Waiting to finish: the person who started it likely needs a desk in {name} to file its document. Check their desk; the next try can then finish this request."),
-        (false, true) => format!("Stopped, likely because the person who started it had no desk in {name} to file its document. Someone with a desk there can run it again."),
-    }
-}
 struct RequestPage {
     pages: Pages,
     id: i64,
@@ -969,8 +957,7 @@ fn matches_left(n: i64, erasure: bool) -> String {
         format!("{records} matched by email or phone not included in the export")
     }
 }
-/// What an erasure store did, in words: its record kinds are internal names,
-/// so the counts are added up by what happened to the records.
+/// What an erasure store recorded, including each kept record and its reason.
 fn summary(display: &DisplayContext, result: &Option<Value>) -> Option<String> {
     let result = result.as_ref()?;
     let (mut anonymised, mut deleted) = (0, 0);
@@ -997,14 +984,26 @@ fn summary(display: &DisplayContext, result: &Option<Value>) -> Option<String> {
     if deleted > 0 {
         parts.push(counted(deleted, "record deleted", "records deleted"));
     }
-    let mut kept = BTreeMap::new();
     for entry in result
         .get("kept")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
     {
-        let history = entry.get("kind").and_then(Value::as_str) == Some(EVIDENCE_KIND);
+        let kind = match entry.get("kind").and_then(Value::as_str) {
+            Some(EVIDENCE_KIND) => "audit history".to_owned(),
+            Some(kind) if !kind.is_empty() => kind
+                .split(['/', '.', '_', '-'])
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => "record (type not recorded)".to_owned(),
+        };
+        let id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map_or_else(|| "ID not recorded".to_owned(), |id| format!("#{id}"));
         let reason = match entry.get("reason").and_then(Value::as_str) {
             Some("legal_hold") => "legal hold",
             Some("retained_until") => "retention period",
@@ -1013,14 +1012,17 @@ fn summary(display: &DisplayContext, result: &Option<Value>) -> Option<String> {
             Some("evidence") => "required evidence",
             _ => "reason not recorded",
         };
-        *kept.entry((history, reason)).or_insert(0) += 1;
-    }
-    for ((history, reason), count) in kept {
-        let records = counted(count, "record", "records");
-        parts.push(if history {
-            format!("audit history of {records} kept: {reason}")
-        } else {
-            format!("{records} kept: {reason}")
+        let until = entry
+            .get("until")
+            .and_then(Value::as_str)
+            .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+            .map(|at| display.render(at, Format::Date, Precision::Minute).text);
+        parts.push(match until {
+            Some(until) => format!("{kind} {id} kept: {reason}, until {until}"),
+            None if matches!(reason, "retention period" | "legal minimum period") => {
+                format!("{kind} {id} kept: {reason}, end date unavailable")
+            }
+            None => format!("{kind} {id} kept: {reason}"),
         });
     }
     if let Some(files) = positive(Some(result), "files") {
@@ -1043,10 +1045,17 @@ fn summary(display: &DisplayContext, result: &Option<Value>) -> Option<String> {
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
-/// What an access store's answer holds: its records are in the export, with
-/// the files it listed and the email or phone matches it left unconfirmed.
-fn access_summary(result: &Option<Value>) -> String {
-    let mut parts = vec!["Exported".to_owned()];
+/// What an access store reported, and whether its staged copy still counts
+/// towards an export, with files and unconfirmed email or phone matches.
+fn access_summary(result: &Option<Value>, status: &str, filed: bool) -> String {
+    let state = if status == "failed" {
+        "Read; staged copy discarded"
+    } else if filed {
+        "Exported"
+    } else {
+        "Read for export"
+    };
+    let mut parts = vec![state.to_owned()];
     if let Some(files) = positive(result.as_ref(), "files") {
         parts.push(counted(files, "file", "files"));
     }
@@ -1393,6 +1402,41 @@ impl RequestPage {
             capabilities.contains(REQUEST_APPROVE),
         );
         let request = pages.privacy.request(&**client, scope, self.id).await?;
+        // The finish job carries the actor of this run, which can differ from
+        // the original approver after Run again. Queue may have pruned it.
+        let filing_blocked = request.completed_at.is_none()
+            && request.finish_error.as_deref() == Some("forbidden")
+            && matches!(
+                request.failure.as_deref(),
+                None | Some("discarded_forbidden")
+            );
+        let runner = if filing_blocked {
+            match request.finish_job {
+                Some(job) => {
+                    bilibi_queue::user_actor(&**client, scope, job, crate::FINISH_WORKER).await?
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        let can_manage_desks = capabilities.contains("admin.user.desk.manage")
+            && capabilities.contains("admin.user.view");
+        let runner_ref = runner.and_then(|id| PrincipalRef::new(PrincipalKind::User, id).ok());
+        let runner_page = if can_manage_desks {
+            if let Some(principal) = runner_ref {
+                pages
+                    .directory
+                    .pages(&**client, scope, &[principal])
+                    .await
+                    .ok()
+                    .and_then(|paths| paths.get(&principal).cloned())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         // The version every write from this page sends: the one shown.
         self.request = Some(request.clone());
         let names = Names::read(
@@ -1402,7 +1446,8 @@ impl RequestPage {
             [(Who::User, request.received_by)]
                 .into_iter()
                 .chain(request.verified_by.map(|id| (Who::User, id)))
-                .chain(request.approved_by.map(|id| (Who::User, id))),
+                .chain(request.approved_by.map(|id| (Who::User, id)))
+                .chain(runner.map(|id| (Who::User, id))),
         )
         .await;
         let people = people(&**client, scope.tenant(), &request).await?;
@@ -1529,7 +1574,11 @@ impl RequestPage {
             row.result = if matches!(request.kind, RequestKind::Access | RequestKind::Portability)
                 && progress.state == "answered"
             {
-                access_summary(&progress.result)
+                access_summary(
+                    &progress.result,
+                    &request.status,
+                    request.export_artifact.is_some(),
+                )
             } else {
                 summary(&display, &progress.result).unwrap_or_else(|| {
                     if matches!(state, "pending" | "unmounted") {
@@ -1651,37 +1700,67 @@ impl RequestPage {
             status.push(&Html::text(" "));
             status.push(&when(&display, "privacy-request-completed-at", Some(at))?);
         }
-        let note = if let Some(reason) = &request.refused_reason {
-            Some(reason.clone())
-        } else if request.completed_at.is_none()
-            && request.finish_error.as_deref() == Some("forbidden")
-            && matches!(
-                request.failure.as_deref(),
-                None | Some("discarded_forbidden")
-            )
-        {
-            let parties = &pages.privacy.parties;
+        if let Some(reason) = &request.refused_reason {
+            status.push(&Html::text(&format!(" {reason}")));
+        } else if filing_blocked {
             let client = db.get().await?;
-            let company = parties
+            let company = pages
+                .privacy
+                .parties
                 .organisation_name(&**client, scope, request.company)
                 .await?;
-            Some(filing_reason(company, request.failure.is_some()))
+            let archived = company.as_ref().is_some_and(|company| company.archived);
+            let company = company.map_or_else(|| "its company".into(), |company| company.name);
+            if archived {
+                status.push(&Html::text(&format!(
+                    " {company} is archived. Make it active again."
+                )));
+            } else {
+                status.push(&Html::text(
+                    " The document could not be filed. A missing desk may be the reason.",
+                ));
+            }
+            let punctuation = if company.ends_with('.') { "" } else { "." };
+            status.push(&Html::text(" The last attempt to finish ran as "));
+            if let Some(id) = runner {
+                let name = names.user(id);
+                if let Some(href) = &runner_page {
+                    status.push(&render(RecordLink {
+                        workspace: false,
+                        kind: "user",
+                        record_id: &id.to_string(),
+                        href,
+                        class: "text-link underline",
+                        body: Html::text(&name),
+                    })?);
+                } else {
+                    status.push(&Html::text(&name));
+                }
+                status.push(&Html::text(&format!(
+                    " and this person may need a desk in {company}{punctuation}"
+                )));
+            } else {
+                status.push(&Html::text(&format!(
+                    "an unknown person. That person may need a desk in {company}{punctuation}"
+                )));
+            }
+            status.push(&Html::text(if runner_page.is_some() {
+                " Check their desk on the user page."
+            } else {
+                " Ask an administrator to check their desk."
+            }));
+            status.push(&Html::text(if request.failure.is_some() {
+                " After fixing the cause, someone with a desk there must select Run again."
+            } else {
+                " The request retries automatically. If retries run out, someone must select Run again."
+            }));
         } else if let Some(code) = request.failure.as_deref() {
-            Some(format!(
-                "Stopped because {}. Fix the cause, then run it again.",
+            status.push(&Html::text(&format!(
+                " Stopped because {}. Fix the cause, then select Run again.",
                 stopped_because(code)
-            ))
+            )));
         } else if let (None, Some(code)) = (&request.completed_at, &request.finish_error) {
-            Some(format!(
-                "Finishing failed {} time(s): {}. It is retried.",
-                request.finish_attempts,
-                finish_reason(code)
-            ))
-        } else {
-            None
-        };
-        if let Some(note) = note {
-            status.push(&Html::text(&format!(" {note}")));
+            status.push(&Html::text(&format!(" Finishing failed {} time(s): {}. The request retries automatically. If retries run out, select Run again.", request.finish_attempts, finish_reason(code))));
         }
         if let Some(by) = request.approved_by {
             status.push(&Html::text(&format!(" · Approved by {}", names.user(by))));
@@ -1744,6 +1823,154 @@ impl RequestPage {
                         value: Html::text(&value),
                     }),
             );
+        }
+        // A failure can follow committed store work. Show each saved answer in
+        // the leading facts, including unfinished and unavailable stores; the
+        // table's optional columns may be hidden, especially on a phone.
+        let interrupted = request.status == "failed"
+            || request.finish_error.is_some()
+            || request
+                .stores
+                .iter()
+                .any(|store| store.attempts > 0 && !store.finished);
+        if interrupted {
+            let mut outcomes = Vec::new();
+            if erasure {
+                let mut unchanged = 0;
+                for store in &request.stores {
+                    let result = summary(&display, &store.result);
+                    let state = match store.state.as_str() {
+                        "unmounted" => Some("no longer installed; what remains is unknown"),
+                        _ if !store.finished => Some("not finished; remaining data is unknown"),
+                        "deferred" => Some("some work is deferred"),
+                        _ => None,
+                    };
+                    match (result, state) {
+                        (Some(result), Some(state)) => {
+                            outcomes.push(format!("{}: {result}; {state}.", store.label))
+                        }
+                        (Some(result), None) => {
+                            outcomes.push(format!("{}: {result}.", store.label))
+                        }
+                        (None, Some(state)) => outcomes.push(format!(
+                            "{}: no erasure result recorded; {state}.",
+                            store.label
+                        )),
+                        (None, None) if store.result.as_ref().is_some_and(Value::is_object) => {
+                            unchanged += 1
+                        }
+                        (None, None) => {
+                            outcomes.push(format!("{}: erasure result unknown.", store.label))
+                        }
+                    }
+                }
+                if unchanged > 0 {
+                    outcomes.push(format!(
+                        "{} reported no records erased or kept.",
+                        counted(unchanged, "other store", "other stores")
+                    ));
+                }
+                if request.finish_error.is_some()
+                    && request.certificate_artifact.is_none()
+                    && request.stores.iter().all(|s| s.finished)
+                {
+                    outcomes.push("The certificate has not been filed.".into());
+                    if !request.erased {
+                        let mut details = Vec::new();
+                        if !request.identifiers.is_empty() {
+                            details.push("identifiers");
+                        }
+                        if request.verification.is_some() {
+                            details.push("identity-check note");
+                        }
+                        if request.refused_reason.is_some() {
+                            details.push("refusal reason");
+                        }
+                        if !details.is_empty() {
+                            outcomes.push(format!(
+                                "This request still holds its {}.",
+                                details.join(", ")
+                            ));
+                        }
+                    }
+                    outcomes.push("Whether other requests still hold personal details or earlier exports exist is unknown. When finishing succeeds, it clears request identifiers, identity-check notes, refusal reasons and earlier exports, unless a legal hold on the person keeps them. If held, the daily cleanup runs after the hold is released.".into());
+                }
+            } else if request.status == "failed" {
+                outcomes.push(
+                    "The staged copy was discarded. Run again reads the stores again.".into(),
+                );
+                if request.export_artifact.is_none() {
+                    outcomes.push("The export has not been filed.".into());
+                }
+            } else {
+                let read = request
+                    .stores
+                    .iter()
+                    .filter(|store| store.state == "answered")
+                    .count();
+                if read > 0 {
+                    outcomes.push(format!(
+                        "{read} {} reported reading data for the export.",
+                        if read == 1 { "store" } else { "stores" }
+                    ));
+                }
+                for store in &request.stores {
+                    match store.state.as_str() {
+                        "answered" => {}
+                        "unmounted" => outcomes.push(format!(
+                            "{} is not installed; what was read is unknown.",
+                            store.label
+                        )),
+                        _ => outcomes.push(format!(
+                            "{} has not answered; what was read is unknown.",
+                            store.label
+                        )),
+                    }
+                }
+                if request.export_artifact.is_none() {
+                    outcomes.push("The export has not been filed.".into());
+                }
+            }
+            if outcomes.is_empty() {
+                outcomes.push(
+                    "No store results are recorded; what happened to the data is unknown.".into(),
+                );
+            }
+            let mut result = Html::text(&outcomes.join(" "));
+            let held = erasure
+                && request.stores.iter().any(|store| {
+                    store
+                        .result
+                        .as_ref()
+                        .and_then(|result| result.get("kept"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|kept| {
+                            kept.iter().any(|entry| {
+                                entry.get("reason").and_then(Value::as_str) == Some("legal_hold")
+                            })
+                        })
+                });
+            if held {
+                if capabilities.contains(HOLD_VIEW) {
+                    result.push(&Html::text(" Check "));
+                    result.push(&render(ActionLink {
+                        id: "privacy-request-holds-link",
+                        href: HOLDS_PATH,
+                        body: Html::text("Legal holds"),
+                        ..ActionLink::default()
+                    })?);
+                    result.push(&Html::text(" for the recorded hold."));
+                } else {
+                    result.push(&Html::text(
+                        " Ask someone who can view Legal holds to check the recorded hold.",
+                    ));
+                }
+            }
+            items.push(Fact {
+                title: "Run results",
+                id: "privacy-request-run-results",
+                value: result,
+            });
         }
         items.extend([
             Fact {

@@ -31,7 +31,7 @@ separate columns, together with the selected work company, optional originating
 AI connection ID (`ai_connection_id`), worker owner and trace ID. Names, email, CSRF,
 sessions and passwords are never copied. These are historical references, not
 proofs of current authority. There are no foreign keys to Core identities: a job
-survives deletion so execution can record an explicit refusal.
+survives deletion so execution can record an explicit refusal. `user_actor` lets an owner that has already authorized its own read identify the user on its tracked job, bounded by tenant and worker; a pruned or non-user job returns no actor. It grants no access.
 
 `Queue::enqueue_system_at_within` takes the same principal, worker and arguments as `enqueue_system_within`, plus a UTC `SystemTime`. The job commits with the caller's writes and is eligible only at that instant. A future instant starts in `scheduled`; an instant already past runs immediately. This controls the first eligible instant of that job. Infrastructure failures and expired leases continue to use Queue's existing retry policy. Owners can use a new delayed job for each business retry, recording their retry count and chosen delay in their own transaction.
 

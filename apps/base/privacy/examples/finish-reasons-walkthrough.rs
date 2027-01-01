@@ -405,6 +405,13 @@ async fn main() -> Result<()> {
         Ok::<RequestView, Box<dyn std::error::Error>>(verified)
     };
 
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let router = bilibi_web::staff_router(app.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
     let request = verified(&mut client, RequestKind::Erasure, 2, 1).await?;
     let sent = privacy
         .submit_erasure(&mut client, &admin, request.id, request.version)
@@ -459,11 +466,88 @@ async fn main() -> Result<()> {
         waiting.status == "running" && waiting.finish_error.as_deref() == Some("forbidden"),
         "with that desk taken away after approval, finishing waits and says forbidden",
     )?;
+    let shown = page(addr, &admin_token, &format!("/privacy/requests/{id}")).await?;
+    ensure(
+        shown.contains("AI Agent")
+            && shown.contains("/users/6")
+            && shown.contains("retries automatically")
+            && shown.contains("Run results")
+            && shown.contains("user identity")
+            && shown.contains("shared with another party")
+            && shown.contains("This request still holds its identity-check note")
+            && shown.contains("earlier exports exist is unknown")
+            && shown.contains("When finishing succeeds")
+            && shown.contains("certificate has not been filed"),
+        "the waiting page names the runner, retry, kept identity and remaining request details",
+    )?;
     desk(db, 6, true).await?;
     let done = wait(&privacy, &client, &admin, id, |r| r.status != "running").await?;
     ensure(
         done.status == "completed" && done.finish_error.is_none(),
         "with the desk given back the next try finishes it",
+    )?;
+
+    // Let the finish retry budget run out, without waiting for the backoff.
+    // This also proves that the page names the run's actor, not its reader.
+    let request = verified(&mut client, RequestKind::Access, 3, 1).await?;
+    let elsewhere = app
+        .services
+        .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?
+        .choose_work_company(&**db.get().await?, &second, OrganisationId::new(2)?)
+        .await?;
+    privacy
+        .approve(&mut client, &elsewhere, request.id, request.version)
+        .await?;
+    desk(db, 6, false).await?;
+    let waiting = wait(&privacy, &client, &admin, request.id, |r| {
+        r.finish_error.is_some()
+    })
+    .await?;
+    ensure(
+        waiting.finish_error.as_deref() == Some("forbidden"),
+        "access filing waits for the desk",
+    )?;
+    let (job, _) = recorded(&client, request.id, "forbidden").await?;
+    ensure(
+        job.as_deref() == Some("forbidden"),
+        "the finish job is ready to retry",
+    )?;
+    client.execute(
+        "UPDATE base_queue_jobs SET max_attempts=attempt+1,available_at=clock_timestamp() WHERE id=(SELECT finish_job_id FROM base_privacy_requests WHERE tenant_id=1 AND id=$1) AND state='retryable'",
+        &[&request.id],
+    ).await?;
+    let failed = wait(&privacy, &client, &admin, request.id, |r| {
+        r.status == "failed"
+    })
+    .await?;
+    ensure(
+        failed.status == "failed",
+        "the finish job stops after its retries",
+    )?;
+    let shown = page(
+        addr,
+        &admin_token,
+        &format!("/privacy/requests/{}", request.id),
+    )
+    .await?;
+    ensure(
+        shown.contains("AI Agent")
+            && shown.contains("/users/6")
+            && shown.contains("must select Run again")
+            && shown.contains("staged copy was discarded")
+            && shown.contains("export has not been filed"),
+        "the stopped page names the runner, manual retry and discarded export",
+    )?;
+    privacy
+        .run_again(&mut client, &admin, request.id, failed.version)
+        .await?;
+    let done = wait(&privacy, &client, &admin, request.id, |r| {
+        r.status != "running"
+    })
+    .await?;
+    ensure(
+        done.status == "completed",
+        "another person runs the stopped request again",
     )?;
 
     let request = verified(&mut client, RequestKind::Access, 3, 1).await?;
@@ -500,13 +584,6 @@ async fn main() -> Result<()> {
     )?;
 
     println!("== an archived company asks for no desk");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let router = bilibi_web::staff_router(app.clone())
-        .into_make_service_with_connect_info::<std::net::SocketAddr>();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
     let request = verified(&mut client, RequestKind::Access, 3, 2).await?;
     let (id, version) = (request.id, request.version);
     let status = async |db: &mut Db, status: &str| {
@@ -533,8 +610,9 @@ async fn main() -> Result<()> {
     )?;
     let shown = page(addr, &admin_token, &format!("/privacy/requests/{id}")).await?;
     ensure(
-        shown.contains("is archived. Once it is active again")
-            && shown.contains("may also need a desk there"),
+        shown.contains("is archived. Make it active again")
+            && shown.contains("may need a desk in")
+            && shown.contains("retries automatically"),
         "the request page names the archived company and the desk it may also need",
     )?;
     status(db, "active").await?;
