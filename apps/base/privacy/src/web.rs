@@ -948,12 +948,13 @@ fn counted(n: i64, one: &str, many: &str) -> String {
 fn positive(result: Option<&Value>, key: &str) -> Option<i64> {
     result?.get(key).and_then(Value::as_i64).filter(|n| *n > 0)
 }
-fn matches_left(n: i64) -> String {
-    counted(
-        n,
-        "unconfirmed email or phone match left alone",
-        "unconfirmed email or phone matches left alone",
-    )
+fn matches_left(n: i64, erasure: bool) -> String {
+    let records = counted(n, "record", "records");
+    if erasure {
+        format!("{records} matched by email or phone not erased")
+    } else {
+        format!("{records} matched by email or phone not included in the export")
+    }
 }
 /// What an erasure store did, in words: its record kinds are internal names,
 /// so the counts are added up by what happened to the records.
@@ -1013,7 +1014,7 @@ fn summary(display: &DisplayContext, result: &Option<Value>) -> Option<String> {
         parts.push(counted(files, "file", "files"));
     }
     if let Some(left) = positive(Some(result), "unconfirmed") {
-        parts.push(matches_left(left));
+        parts.push(matches_left(left, true));
     }
     let deferral = result.get("deferral").filter(|d| !d.is_null());
     if let Some(deferral) = deferral {
@@ -1037,7 +1038,7 @@ fn access_summary(result: &Option<Value>) -> String {
         parts.push(counted(files, "file", "files"));
     }
     if let Some(left) = positive(result.as_ref(), "unconfirmed") {
-        parts.push(matches_left(left));
+        parts.push(matches_left(left, false));
     }
     parts.join(" · ")
 }
@@ -1406,8 +1407,16 @@ impl RequestPage {
             None if contact_restricted.contains(field) => "restricted".to_owned(),
             None => value.to_owned(),
         };
+        let has_unconfirmed = request
+            .stores
+            .iter()
+            .any(|store| positive(store.result.as_ref(), "unconfirmed").is_some());
         let identifiers = if request.identifiers.is_empty() {
-            "None given".to_owned()
+            if request.erased && has_unconfirmed {
+                "Removed after erasure".to_owned()
+            } else {
+                "None given".to_owned()
+            }
         } else {
             request
                 .identifiers
@@ -1683,6 +1692,21 @@ impl RequestPage {
                 value: Html::text("Not available: the person's data was erased."),
             });
         }
+        if request.status == "completed" && has_unconfirmed {
+            let consequence = if erasure {
+                "were not erased"
+            } else {
+                "were not included in the export"
+            };
+            let note = format!(
+                "Records found only by an email or phone given with the request were not confirmed as the person's. They {consequence}. If you need to check these matches, receive a new request with that email or phone and review the matches when verifying identity."
+            );
+            items.push(Fact {
+                title: "Email or phone matches not confirmed",
+                id: "privacy-request-unconfirmed",
+                value: Html::text(&note),
+            });
+        }
         if request.status != "refused" {
             items.extend(
                 reach
@@ -1735,7 +1759,7 @@ impl RequestPage {
         ]);
         if !request.confirmed.is_empty() {
             items.push(Fact {
-                title: "Records confirmed",
+                title: "Email or phone matches confirmed at verification",
                 id: "privacy-request-confirmed",
                 value: Html::text(&request.confirmed.len().to_string()),
             });
