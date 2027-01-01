@@ -15,13 +15,13 @@
 {%- when Cell::Source { owner, route } -%}
 {% call ui::badge() %}{{ source }}{% endcall %}{% if !compact %}<div class="mt-1 text-xs text-ink-muted">{% if let Some(route) = route %}<a href="{{ route }}" class="font-mono text-action hover:underline">{{ owner }}</a>{% else %}<span class="font-mono">{{ owner }}</span>{% endif %}</div>{% endif %}
 {%- when Cell::Schedule { words, tooltip } -%}
-<span title="{{ tooltip }}" aria-description="{{ tooltip }}" tabindex="0" class="rounded text-xs text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong">{{ words }}</span>
+<span title="{{ tooltip }}" aria-description="{{ tooltip }}" tabindex="0" class="inline-block min-w-24 rounded text-xs text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong">{{ words }}</span>
 {%- when Cell::Instant(at) -%}
 {% call datetime(instant=at) %}{% endcall %}
 {%- when Cell::Status { kind, label, detail, note } -%}
 <span title="{% if let Some(note) = note %}{{ note }}{% else %}{{ detail }}{% endif %}">{% call ui::badge(kind=kind) %}{{ label }}{% endcall %}</span>
 {%- when Cell::Result { label, detail } -%}
-<span class="text-xs text-ink">{{ label }}</span>{% if !compact %}<p class="text-xs text-ink-muted">{{ detail }}</p>{% endif %}
+<span class="text-xs text-ink">{{ label }}</span>{% if !compact %}<p class="min-w-20 text-xs text-ink-muted">{{ detail }}</p>{% endif %}
 {%- when Cell::Started { at, detail } -%}
 {% call datetime(instant=at) %}{% endcall %}{% if !compact %}<p class="text-xs text-ink-muted">{{ detail }}</p>{% endif %}
 {%- when Cell::RunSource { detail } -%}

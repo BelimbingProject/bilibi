@@ -504,6 +504,27 @@
   }
 }
 
+/* On a phone the status bar wraps instead of squeezing its tags or the
+ * version: every control keeps its touch target and its full label. */
+@media (max-width: 639px) {
+  #app-statusbar {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  #app-statusbar > * {
+    flex-shrink: 0;
+  }
+
+  #app-statusbar > div:first-child {
+    flex: 1 1 auto;
+  }
+
+  #app-statusbar #app-versions {
+    margin-left: auto;
+  }
+}
+
 @media (pointer: coarse) {
   #app-statusbar {
     padding-bottom: calc(0.25rem + env(safe-area-inset-bottom));
