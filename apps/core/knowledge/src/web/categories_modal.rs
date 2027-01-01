@@ -1,14 +1,19 @@
 //! Category management modal, confirmation dialog, and category events for `/knowledge`.
 use super::{list::KnowledgeIndex, render, tabs::ConfirmTarget};
-use crate::Category;
+use crate::{
+    categories::CheckedReaders,
+    readers::{category_readers, CategoryReaders, ReaderChoices, ReadersChange},
+    Knowledge, ManagedCategory, SavedCategory,
+};
 
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    params, Alert, Button, ButtonVariant, Choice, Cluster, Combobox, ConfirmDialog, Field, Form,
-    Html, IconButton, Modal, ModalWidth, StatusKind,
+    params, Alert, Button, ButtonVariant, Choice, Combobox, ConfirmDialog, Field, Form, Html,
+    IconButton, Modal, ModalWidth, MultiSelect, StatusKind,
 };
 use serde_json::{json, Value};
+use tokio_postgres::GenericClient;
 
 #[derive(Clone, Default)]
 pub(crate) struct CategoryModal {
@@ -16,12 +21,181 @@ pub(crate) struct CategoryModal {
     pub name: String,
     pub position: i32,
     pub parent_id: String,
+    /// Chosen in the form: `company-<id>`, `role-<id>` or [`ALL_STAFF`].
+    pub readers: Vec<String>,
+    /// The limit the category had when the form opened.
+    pub limit: Option<CategoryReaders>,
+    /// Whether this manager could read its articles then.
+    pub hidden: bool,
     pub error: Option<String>,
+    /// What the last save did, shown here because the dialog covers a toast.
+    pub saved: Option<(StatusKind, String)>,
+}
+
+/// Offered only while a limit names nobody, where an empty choice means nobody.
+const ALL_STAFF: &str = "all";
+
+fn reader_values(limit: &CategoryReaders) -> Vec<String> {
+    let value = |kind: &str, id: i64| format!("{kind}-{id}");
+    (limit.companies.iter().map(|c| value("company", c.id)))
+        .chain(limit.roles.iter().map(|r| value("role", r.id)))
+        .collect()
+}
+
+impl CategoryModal {
+    fn of(category: ManagedCategory) -> Self {
+        Self {
+            editing_id: Some((category.id, category.version)),
+            position: category.position,
+            name: category.name.clone(),
+            parent_id: category
+                .parent_id
+                .map_or_else(String::new, |p| p.to_string()),
+            readers: category
+                .readers
+                .as_ref()
+                .map_or_else(Vec::new, reader_values),
+            hidden: !category.readable,
+            limit: category.readers,
+            error: None,
+            saved: None,
+        }
+    }
+
+    /// Take what the form holds now.
+    fn read_form(&mut self, value: &Value) -> Result<()> {
+        let form = params::form_values_checked(value, "category", params::FIELD_LIMIT)
+            .map_err(Error::refused)?;
+        self.name = form.get("name").cloned().unwrap_or_default();
+        self.parent_id = form.get("parent_id").cloned().unwrap_or_default();
+        self.readers = value["category[readers][]"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|chosen| !chosen.is_empty())
+            .map(str::to_owned)
+            .collect();
+        Ok(())
+    }
+
+    fn parent(&self) -> Option<i64> {
+        self.parent_id.parse().ok().filter(|id: &i64| *id > 0)
+    }
+
+    /// What the choice asks for. Left as it was, it changes nothing.
+    fn readers_change(&self) -> ReadersChange {
+        let before = self.limit.as_ref().map_or_else(Vec::new, reader_values);
+        let same = before.len() == self.readers.len()
+            && before.iter().all(|value| self.readers.contains(value));
+        if same {
+            return ReadersChange::Keep;
+        }
+        if self.readers.is_empty() || self.readers.iter().any(|value| value == ALL_STAFF) {
+            return ReadersChange::AllStaff;
+        }
+        let ids = |kind: &str| -> Vec<i64> {
+            self.readers
+                .iter()
+                .filter_map(|value| value.strip_prefix(kind)?.parse().ok())
+                .collect()
+        };
+        ReadersChange::Only {
+            companies: ids("company-"),
+            roles: ids("role-"),
+        }
+    }
+
+    /// What saving the form as it stands would do, for the notice above its
+    /// buttons. A choice the save would refuse is left to the save to explain.
+    pub(crate) async fn check(
+        &self,
+        knowledge: &Knowledge,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<Option<CheckedReaders>> {
+        let id = self.editing_id.map(|(id, _)| id);
+        let change = self.readers_change();
+        match knowledge
+            .check_readers(client, scope, id, self.parent(), &change)
+            .await
+        {
+            Ok(checked) => Ok(Some(checked)),
+            Err(Error::Refused(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// What saving will change for the people who read the articles, this
+    /// manager first. Empty when nobody notices.
+    fn will_change(&self, checked: &CheckedReaders) -> String {
+        let mut sentences = checked.effect.before_saving();
+        if !self.hidden && !checked.readable && !checked.effect.hides_from_you() {
+            sentences.insert(0, CANNOT_OPEN.into());
+        }
+        sentences.join(" ")
+    }
+
+    /// `open` names who can read with nothing chosen, `who` everyone the choice
+    /// lets in.
+    fn readers_field(
+        &self,
+        choices: &ReaderChoices,
+        open: String,
+        who: Option<String>,
+    ) -> MultiSelect {
+        let nobody = self.limit.as_ref().is_some_and(CategoryReaders::is_empty);
+        let held = self.limit.clone().unwrap_or_default();
+        let mut options = Vec::new();
+        if nobody {
+            options.push(Choice::new("All staff", ALL_STAFF));
+        }
+        // A company or role the category already names stays offered.
+        let mut offer =
+            |kind: &str, heading: &str, now: &[crate::Reader], kept: &[crate::Reader]| {
+                let gone = kept.iter().filter(|k| now.iter().all(|n| n.id != k.id));
+                for reader in now.iter().chain(gone) {
+                    options.push(
+                        Choice::new(&reader.name, format!("{kind}-{}", reader.id)).group(heading),
+                    );
+                }
+            };
+        offer("company", "Companies", &choices.companies, &held.companies);
+        offer("role", "Roles", &choices.roles, &held.roles);
+        MultiSelect::new("knowledge-category-readers", "category[readers]")
+            .label("Who can read")
+            .placeholder(if nobody { "Nobody".into() } else { open })
+            .hint(match who {
+                Some(who) if !self.readers.is_empty() => format!("{who}."),
+                _ => String::new(),
+            })
+            .options(options)
+            .values(self.readers.clone())
+            .wrap_chips()
+    }
+}
+
+const CANNOT_OPEN: &str = "You will not be able to open articles in this category.";
+
+/// What a saved category did to who reads its articles, for the dialog.
+fn saved_notice(saved: &SavedCategory, was_hidden: bool) -> (StatusKind, String) {
+    let mut sentences = saved.effect.after_saving();
+    if !was_hidden && !saved.readable && !saved.effect.hides_from_you() {
+        sentences.insert(0, "You cannot open articles in this category.".into());
+    }
+    let kind = match sentences.is_empty() {
+        true => StatusKind::Success,
+        false => StatusKind::Warning,
+    };
+    sentences.insert(0, "Category saved.".into());
+    (kind, sentences.join(" "))
 }
 
 pub(crate) fn render_category_modal(
     state: &CategoryModal,
-    categories: &[Category],
+    categories: &[ManagedCategory],
+    choices: &ReaderChoices,
+    checked: Option<&CheckedReaders>,
 ) -> Result<Html> {
     let mut body = Html::EMPTY;
     if let Some(err) = &state.error {
@@ -29,7 +203,15 @@ pub(crate) fn render_category_modal(
             id: "knowledge-category-error",
             kind: StatusKind::Error,
             body: Html::text(err),
-            ..Alert::default()
+            class: "mb-2",
+        })?);
+    }
+    if let Some(saved) = &state.saved {
+        body.push(&render(Alert {
+            id: "knowledge-category-saved",
+            kind: saved.0,
+            body: Html::text(&saved.1),
+            class: "mb-2",
         })?);
     }
     let mut parent_choices = vec![Choice::new("Top level", "")];
@@ -41,11 +223,7 @@ pub(crate) fn render_category_modal(
     let mut form_fields = render(
         Field::in_form("category", "name")
             .id("knowledge-category-name")
-            .label(if state.editing_id.is_some() {
-                "Rename category"
-            } else {
-                "Category name"
-            })
+            .label("Category name")
             .value(&state.name)
             .required(),
     )?;
@@ -55,12 +233,37 @@ pub(crate) fn render_category_modal(
             .value(&state.parent_id)
             .options(parent_choices),
     )?);
+    let editing = categories
+        .iter()
+        .find(|c| state.editing_id.is_some_and(|(id, _)| id == c.id));
+    // With nothing chosen, the limits above hold, or customers may read too.
+    let open = category_readers(
+        checked.and_then(|checked| checked.who_above.clone()),
+        editing.map_or(0, |c| c.published_count),
+        editing.map_or(0, |c| c.external_count),
+    );
+    let chosen = checked.and_then(|checked| checked.who.clone());
+    form_fields.push(&render(state.readers_field(choices, open, chosen))?);
+    let will_change = checked.map_or_else(String::new, |checked| state.will_change(checked));
+    if !will_change.is_empty() {
+        form_fields.push(&render(Alert {
+            id: "knowledge-category-will-change",
+            kind: StatusKind::Warning,
+            body: Html::text(&will_change),
+            ..Alert::default()
+        })?);
+    }
 
     let mut actions = render(Button {
         id: "knowledge-category-close",
         button_type: "button",
         event: "close_categories",
-        body: Html::text("Cancel"),
+        // With nothing being edited there is nothing to cancel.
+        body: Html::text(if state.editing_id.is_some() {
+            "Cancel"
+        } else {
+            "Close"
+        }),
         ..Button::default()
     })?;
     if state.editing_id.is_some() {
@@ -85,13 +288,18 @@ pub(crate) fn render_category_modal(
         ..Button::default()
     })?);
 
-    body.push(&render(Form {
-        id: "knowledge-category-form",
-        event: "save_category",
-        body: form_fields,
-        actions,
-        ..Form::default()
-    })?);
+    body.push(
+        &Form {
+            id: "knowledge-category-form",
+            event: "change_category",
+            change: true,
+            body: form_fields,
+            actions,
+            ..Form::default()
+        }
+        .submit_event("save_category")
+        .map_err(|_| Error::Internal)?,
+    );
 
     if !categories.is_empty() {
         // no table: category summaries in the article list dialog
@@ -99,47 +307,44 @@ pub(crate) fn render_category_modal(
             "knowledge-categories",
             vec![
                 bilibi_ui::BuiltinColumn::new("name", "Category"),
-                bilibi_ui::BuiltinColumn::new("published", "Published"),
-                bilibi_ui::BuiltinColumn::new("actions", "Actions"),
+                bilibi_ui::BuiltinColumn::new("readers", "Who can read"),
+                bilibi_ui::BuiltinColumn::new("published", "Published articles"),
             ],
         )
         .map_err(|_| Error::Internal)?;
         let mut rows = Vec::new();
         for c in categories {
-            let edit_btn = render(IconButton {
+            let mut actions = render(IconButton {
                 id: &format!("knowledge-cat-edit-{}", c.id),
                 event: "edit_category",
                 name: "category_id",
                 value: &c.id.to_string(),
-                aria_label: &format!("Rename {}", c.name),
-                ..IconButton::edit("Rename")
+                aria_label: &format!("Edit {}", c.name),
+                ..IconButton::edit("Edit")
             })?;
-            let del_btn = render(IconButton {
+            actions.push(&render(IconButton {
                 id: &format!("knowledge-cat-del-{}", c.id),
                 event: "ask_delete_category",
                 name: "category_id",
                 value: &format!("{}:{}", c.id, c.version),
                 aria_label: &format!("Delete {}", c.name),
                 ..IconButton::delete("Delete")
-            })?;
-            rows.push(
-                bilibi_ui::FlexRow::new(c.id.to_string())
-                    .cell("name", bilibi_ui::flex_table::Cell::text(&c.name))
-                    .cell(
-                        "published",
-                        bilibi_ui::flex_table::Cell::text(c.published_count.to_string()),
-                    )
-                    .slot(
-                        "actions",
-                        render(Cluster {
-                            parts: vec![edit_btn, del_btn],
-                        })?,
-                    ),
-            );
+            })?);
+            let mut row = bilibi_ui::FlexRow::new(c.id.to_string())
+                .cell("name", bilibi_ui::flex_table::Cell::text(&c.name))
+                // A slot wraps; a text cell would cut the sentence or scroll.
+                .slot("readers", Html::text(&c.who_can_read))
+                .cell(
+                    "published",
+                    bilibi_ui::flex_table::Cell::text(c.published_count.to_string()),
+                );
+            row.actions = actions;
+            rows.push(row);
         }
         let mut table =
             bilibi_ui::FlexTable::new("knowledge-categories-table", cols.flex_columns(), rows);
         table.caption = "Categories";
+        table.actions = true;
         table.event = "";
         body.push(&render(table)?);
     }
@@ -148,7 +353,7 @@ pub(crate) fn render_category_modal(
         id: "knowledge-categories-modal",
         title: "Categories",
         cancel_event: "close_categories",
-        width: ModalWidth::Narrow,
+        width: ModalWidth::Wide,
         body,
         ..Modal::default()
     })
@@ -156,9 +361,9 @@ pub(crate) fn render_category_modal(
 
 pub(crate) fn render_confirm(confirm: &ConfirmTarget) -> Result<Html> {
     let (consequence, detail, verb, working, event) = match confirm {
-        ConfirmTarget::Category { name, .. } => (
+        ConfirmTarget::Category { name, detail, .. } => (
             format!("Delete category “{name}”?"),
-            "Articles in this category stay and become uncategorised.",
+            detail.as_str(),
             "Delete",
             "Deleting…",
             "delete_category",
@@ -214,43 +419,38 @@ impl KnowledgeIndex {
                     .and_then(|s| s.parse::<i64>().ok())
                     .ok_or(Error::Invalid)?;
                 let client = db.get().await?;
-                let fresh = self
-                    .pages
-                    .knowledge
-                    .fresh(&**client, scope, crate::VIEW)
-                    .await?;
-                let cats = crate::categories::categories_on(&**client, &fresh, "internal").await?;
+                let knowledge = &self.pages.knowledge;
+                let cats = knowledge.managed_categories(&**client, scope).await?;
                 if let Some(cat) = cats.into_iter().find(|c| c.id == id) {
-                    self.category_modal = Some(CategoryModal {
-                        editing_id: Some((cat.id, cat.version)),
-                        position: cat.position,
-                        name: cat.name,
-                        parent_id: cat.parent_id.map_or_else(String::new, |p| p.to_string()),
-                        error: None,
-                    });
+                    self.category_modal = Some(CategoryModal::of(cat));
+                }
+            }
+            "change_category" => {
+                if let Some(modal) = &mut self.category_modal {
+                    modal.saved = None;
+                    modal.read_form(value)?;
                 }
             }
             "save_category" => {
-                let form = params::form_values_checked(value, "category", params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
-                let name = form.get("name").cloned().unwrap_or_default();
-                let parent_id = form
-                    .get("parent_id")
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .filter(|n| *n > 0);
+                let Some(modal) = &mut self.category_modal else {
+                    return Ok(true);
+                };
+                modal.read_form(value)?;
                 let mut payload = json!({
-                    "name": name.trim(),
-                    "parent_id": parent_id,
+                    "name": modal.name.trim(),
+                    "parent_id": modal.parent(),
                 });
-                if let Some(CategoryModal {
-                    editing_id: Some((id, ver)),
-                    position,
-                    ..
-                }) = &self.category_modal
-                {
+                match modal.readers_change() {
+                    ReadersChange::Keep => {}
+                    ReadersChange::AllStaff => payload["readers"] = Value::Null,
+                    ReadersChange::Only { companies, roles } => {
+                        payload["readers"] = json!({"companies": companies, "roles": roles});
+                    }
+                }
+                if let Some((id, version)) = modal.editing_id {
                     payload["category_id"] = json!(id);
-                    payload["version"] = json!(ver);
-                    payload["position"] = json!(position);
+                    payload["version"] = json!(version);
+                    payload["position"] = json!(modal.position);
                 }
                 match self
                     .pages
@@ -265,15 +465,20 @@ impl KnowledgeIndex {
                     )
                     .await?
                 {
-                    Ok(_) => {
-                        self.category_modal = Some(CategoryModal::default());
-                        self.notice = Some((StatusKind::Success, "Category saved.".into()));
+                    Ok(saved) => {
+                        let saved = serde_json::from_value(saved["result"].clone())
+                            .map_err(|_| Error::Internal)?;
+                        let form = self.category_modal.take();
+                        let was_hidden = form.is_some_and(|form| form.hidden);
+                        self.category_modal = Some(CategoryModal {
+                            saved: Some(saved_notice(&saved, was_hidden)),
+                            ..CategoryModal::default()
+                        });
                     }
                     Err(err) => {
                         let msg = err.text();
                         if let Some(m) = &mut self.category_modal {
-                            m.name = name;
-                            m.parent_id = parent_id.map_or_else(String::new, |p| p.to_string());
+                            m.saved = None;
                             m.error = Some(msg);
                         }
                     }
@@ -285,19 +490,24 @@ impl KnowledgeIndex {
                 let id = id_s.parse::<i64>().map_err(|_| Error::Invalid)?;
                 let version = ver_s.parse::<i64>().map_err(|_| Error::Invalid)?;
                 let client = db.get().await?;
-                let fresh = self
-                    .pages
-                    .knowledge
-                    .fresh(&**client, scope, crate::VIEW)
-                    .await?;
-                let cats = crate::categories::categories_on(&**client, &fresh, "internal").await?;
-                if let Some(cat) = cats.into_iter().find(|c| c.id == id) {
-                    self.category_modal = None;
-                    self.tabs_state.confirm = Some(ConfirmTarget::Category {
-                        id,
-                        version,
-                        name: cat.name,
-                    });
+                let knowledge = &self.pages.knowledge;
+                let deletion = knowledge
+                    .check_deletion(&**client, scope, id, version)
+                    .await;
+                self.category_modal = None;
+                match deletion {
+                    Ok(deletion) => {
+                        self.tabs_state.confirm = Some(ConfirmTarget::Category {
+                            id,
+                            version,
+                            detail: deletion.consequence(),
+                            name: deletion.name,
+                        });
+                    }
+                    Err(error) if error.is_conflict() || matches!(error, Error::NotFound) => {
+                        self.notice = Some((StatusKind::Error, bilibi_ui::stale_record().into()));
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             "delete_category" => {

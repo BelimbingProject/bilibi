@@ -7,7 +7,7 @@ use super::{
     audience_badge_for, audience_label, render, revision_path, status_badge_for, tags::TagsEdit,
     uploads, Clock, DetailShell, Pages, INDEX,
 };
-use crate::{Category, RatingSummary, Revision};
+use crate::{readers::OpenCategories, RatingSummary, Revision};
 
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -226,7 +226,7 @@ impl ArticlePage {
                 .knowledge
                 .article_view_for_revision_on(&**client, &fresh, revision, false, &[])
                 .await?;
-            let cats = crate::categories::categories_on(&**client, &fresh, "internal").await?;
+            let cats = OpenCategories::on(&**client, &fresh).await?;
             (view, active_rev, cats)
         };
         let rev = &view.revision;
@@ -280,6 +280,15 @@ impl ArticlePage {
             title: "Back to knowledge",
             ..BackLink::default()
         })?;
+        let hidden_draft = if is_active_view && can_manage {
+            let client = db.get().await?;
+            self.pages
+                .knowledge
+                .clearable_draft(&**client, scope, self.article_id)
+                .await?
+        } else {
+            None
+        };
         if is_active_view && !self.editing_body {
             let key = format!("{}:{}", rev.id, rev.version);
             if rev.status == "draft" && (can_publish || (governed && can_author)) {
@@ -341,6 +350,18 @@ impl ArticlePage {
                     value: &format!("unpublish:{id}:{version}"),
                     working: "Unpublishing…",
                     body: Html::text("Unpublish"),
+                    ..Button::default()
+                })?);
+            }
+            if let Some((id, version)) = hidden_draft {
+                header_actions.push(&render(Button {
+                    id: "knowledge-article-delete-hidden",
+                    button_type: "button",
+                    variant: ButtonVariant::Danger,
+                    event: "ask_delete_article",
+                    name: "key",
+                    value: &format!("{id}:{version}"),
+                    body: Html::text("Delete hidden draft"),
                     ..Button::default()
                 })?);
             }
@@ -418,17 +439,24 @@ impl ArticlePage {
             panel_ids: &[],
         })?);
 
-        if self.confirm_delete.is_some_and(|base| base != self.shown) {
+        let clears_hidden = self.confirm_delete.is_some() && self.confirm_delete == hidden_draft;
+        if !clears_hidden && self.confirm_delete.is_some_and(|base| base != self.shown) {
             self.confirm_delete = None;
             self.notice = Some((StatusKind::Error, bilibi_ui::stale_record().into()));
         }
         if self.confirm_delete.is_some() {
-            let consequence = format!("Delete revision #{} of “{}”?", rev.number, rev.title);
+            let consequence = if clears_hidden {
+                format!("Delete the hidden draft of “{}”?", rev.title)
+            } else {
+                format!("Delete revision #{} of “{}”?", rev.number, rev.title)
+            };
             page_body.push(&render(
                 ConfirmDialog {
                     id: "knowledge-article-confirm-delete",
                     consequence: &consequence,
-                    detail: if revisions.len() <= 1 {
+                    detail: if clears_hidden {
+                        "You cannot read this draft, because it is in a category limited to others. The published article stays."
+                    } else if revisions.len() <= 1 {
                         "This deletes the entire article."
                     } else {
                         ""
@@ -507,7 +535,7 @@ impl ArticlePage {
     fn render_facts_card(
         &self,
         rev: &Revision,
-        categories: &[Category],
+        categories: &OpenCategories,
         languages: &[crate::Language],
         clock: &Clock,
         author_name: &str,
@@ -515,12 +543,8 @@ impl ArticlePage {
     ) -> Result<Html> {
         let cat_label = rev
             .category_id
-            .and_then(|id| categories.iter().find(|c| c.id == id))
+            .and_then(|id| categories.list.iter().find(|c| c.id == id))
             .map_or("No category", |c| c.name.as_str());
-        let mut cat_choices = vec![Choice::new("No category", "")];
-        for c in categories {
-            cat_choices.push(Choice::new(&c.name, c.id.to_string()));
-        }
         let cat_val = rev
             .category_id
             .map_or_else(String::new, |id| id.to_string());
@@ -584,21 +608,27 @@ impl ArticlePage {
             });
         }
 
+        items.extend([Fact {
+            title: "Category",
+            id: "knowledge-fact-cell-category",
+            value: render(InlineChoice {
+                field: self
+                    .inline_field(rev, "category_id", "Category", &cat_val, editable)
+                    .allow_empty(),
+                display: Html::text(cat_label),
+                editor: render(
+                    Combobox::new("knowledge-edit-category", "category_id")
+                        .value(&cat_val)
+                        .options(categories.choices(&rev.audience, &rev.status))
+                        .detail_below(),
+                )?,
+            })?,
+        }]);
         items.extend([
             Fact {
-                title: "Category",
-                id: "knowledge-fact-cell-category",
-                value: render(InlineChoice {
-                    field: self
-                        .inline_field(rev, "category_id", "Category", &cat_val, editable)
-                        .allow_empty(),
-                    display: Html::text(cat_label),
-                    editor: render(
-                        Combobox::new("knowledge-edit-category", "category_id")
-                            .value(&cat_val)
-                            .options(cat_choices),
-                    )?,
-                })?,
+                title: "Who can read",
+                id: "knowledge-fact-cell-readers",
+                value: Html::text(&categories.who(rev.category_id, &rev.audience, &rev.status)),
             },
             Fact {
                 title: "Summary",

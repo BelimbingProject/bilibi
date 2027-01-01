@@ -84,6 +84,12 @@
     padding-right: calc(0.75rem + 2.5rem + 0.5rem);
   }
 
+  /* Two icons take two touch targets and the gap between them; with room for
+   * one, a long value ran under the first icon. */
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="inline-actions"]:has(> td[data-phone-actions="inline"] > div > :nth-child(2)) {
+    padding-right: calc(0.75rem + 2 * 2.75rem + 0.25rem + 0.5rem);
+  }
+
   /* A file name or URL used as a card value wraps inside its own field. */
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="field"] > a[href]:not(.ui-button) {
     white-space: normal;

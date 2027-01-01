@@ -6,8 +6,8 @@ use crate::{
     links::{self, RelatedLink},
     localizations::{self, valid_code},
     passages::{self, SectionOutline},
-    portal, Knowledge, Reference, AUDIENCES, MAX_BODY_CHARS, MAX_QUESTIONS, MAX_SUMMARY_CHARS,
-    MAX_TAGS, MAX_TAG_CHARS, VIEW,
+    portal, readers, Knowledge, Reference, AUDIENCES, MAX_BODY_CHARS, MAX_QUESTIONS,
+    MAX_SUMMARY_CHARS, MAX_TAGS, MAX_TAG_CHARS, VIEW,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_settings::Settings;
@@ -382,6 +382,9 @@ pub(crate) async fn portal_enabled_proof(client: &dyn ProofClient, tenant: i64) 
     portal::portal_enabled_proof(client, tenant).await
 }
 
+/// One revision for work that is not a reader's: the publishing job, a
+/// transition, a write that has already found it. A reader's id goes through
+/// [`revision`].
 pub(crate) async fn revision_by_id(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -403,12 +406,28 @@ pub(crate) async fn revision_by_id(
         .ok_or(Error::NotFound)
 }
 
+/// One revision `scope` may read, else not found.
 pub(crate) async fn revision(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     revision_id: i64,
 ) -> Result<Revision> {
-    revision_by_id(client, scope.tenant(), revision_id).await
+    if revision_id <= 0 {
+        return Err(Error::NotFound);
+    }
+    let closed = readers::closed(client, scope).await?;
+    client
+        .query_opt(
+            &format!(
+                "{SELECT_REVISION} WHERE r.tenant_id=$1 AND r.id=$2 \
+                 AND r.deleted_at IS NULL AND a.deleted_at IS NULL AND {}",
+                readers::readable(3)
+            ),
+            &[&scope.tenant(), &revision_id, &closed],
+        )
+        .await?
+        .map(decode_revision)
+        .ok_or(Error::NotFound)
 }
 
 pub(crate) async fn published_by_ids(
@@ -421,15 +440,18 @@ pub(crate) async fn published_by_ids(
         return Ok(Vec::new());
     }
     validate_audience(audience)?;
+    let closed = readers::closed_for(client, scope, audience).await?;
     query_revisions(
         client,
         &format!(
             "{SELECT_REVISION} WHERE a.tenant_id=$1 AND a.id=ANY($2) AND a.deleted_at IS NULL \
              AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
              AND r.status='published' AND (r.expires_at IS NULL OR r.expires_at > now()) \
-             AND ($3='internal' OR r.audience='external' OR ($3='partner' AND r.audience='partner'))"
+             AND ($3='internal' OR r.audience='external' OR ($3='partner' AND r.audience='partner')) \
+             AND {}",
+            readers::readable(4)
         ),
-        &[&scope.tenant(), &article_ids, &audience],
+        &[&scope.tenant(), &article_ids, &audience, &closed],
     )
     .await
 }
@@ -457,6 +479,7 @@ impl Knowledge {
         if article_id <= 0 {
             return Err(Error::NotFound);
         }
+        let closed = readers::closed(client, &scope).await?;
         let row = match number {
             Some(num) => {
                 if num <= 0 {
@@ -466,9 +489,10 @@ impl Knowledge {
                     .query_opt(
                         &format!(
                             "{SELECT_REVISION} WHERE a.tenant_id=$1 AND a.id=$2 AND r.number=$3 \
-                             AND a.deleted_at IS NULL AND r.deleted_at IS NULL"
+                             AND a.deleted_at IS NULL AND r.deleted_at IS NULL AND {}",
+                            readers::readable(4)
                         ),
-                        &[&scope.tenant(), &article_id, &num],
+                        &[&scope.tenant(), &article_id, &num, &closed],
                     )
                     .await?
             }
@@ -477,10 +501,12 @@ impl Knowledge {
                     .query_opt(
                         &format!(
                             "{SELECT_REVISION} WHERE a.tenant_id=$1 AND a.id=$2 \
-                             AND r.id=COALESCE(a.active_revision_id, a.published_revision_id) \
-                             AND a.deleted_at IS NULL AND r.deleted_at IS NULL"
+                             AND r.id=({}) \
+                             AND a.deleted_at IS NULL AND r.deleted_at IS NULL AND {}",
+                            readers::current(3),
+                            readers::readable(3)
                         ),
-                        &[&scope.tenant(), &article_id],
+                        &[&scope.tenant(), &article_id, &closed],
                     )
                     .await?
             }
@@ -553,15 +579,17 @@ impl Knowledge {
         article_id: i64,
     ) -> Result<Vec<Revision>> {
         let scope = self.fresh(client, scope, VIEW).await?;
-        links::article_exists(client, scope.tenant(), article_id).await?;
+        links::article_exists(client, &scope, article_id).await?;
+        let closed = readers::closed(client, &scope).await?;
         query_revisions(
             client,
             &format!(
                 "{SELECT_REVISION} WHERE a.tenant_id=$1 AND a.id=$2 \
-                 AND a.deleted_at IS NULL AND r.deleted_at IS NULL \
-                 ORDER BY r.number DESC LIMIT 100"
+                 AND a.deleted_at IS NULL AND r.deleted_at IS NULL AND {} \
+                 ORDER BY r.number DESC LIMIT 100",
+                readers::readable(3)
             ),
-            &[&scope.tenant(), &article_id],
+            &[&scope.tenant(), &article_id, &closed],
         )
         .await
     }
@@ -609,6 +637,12 @@ impl Knowledge {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let closed = readers::closed_for(
+            client,
+            &scope,
+            query.audience.as_deref().unwrap_or("internal"),
+        )
+        .await?;
 
         let sql = format!(
             "WITH matched AS (\
@@ -616,7 +650,8 @@ impl Knowledge {
                 WHERE a.tenant_id=$1 AND a.deleted_at IS NULL AND r.deleted_at IS NULL \
                   AND (CASE WHEN $2 THEN r.id=a.published_revision_id AND r.status='published' \
                             AND (r.expires_at IS NULL OR r.expires_at > now()) \
-                            ELSE r.id=COALESCE(a.active_revision_id, a.published_revision_id) END) \
+                            ELSE r.id=({current}) END) \
+                  AND {readable} \
                   AND ($3::text IS NULL OR ($3='internal' OR r.audience='external' OR ($3='partner' AND r.audience='partner'))) \
                   AND ($4::text IS NULL OR r.status=$4) \
                   AND ($5::bigint IS NULL OR r.category_id=$5) \
@@ -630,7 +665,9 @@ impl Knowledge {
              SELECT *, COUNT(*) OVER ()::bigint AS total_rows \
              FROM matched \
              ORDER BY updated_at DESC, article_id DESC \
-             LIMIT $9 OFFSET $10"
+             LIMIT $9 OFFSET $10",
+            current = readers::current(13),
+            readable = readers::readable(13),
         );
         let rows = client
             .query(
@@ -648,6 +685,7 @@ impl Knowledge {
                     &offset,
                     &query.for_support,
                     &query.exact_audience,
+                    &closed,
                 ],
             )
             .await?;
@@ -662,16 +700,19 @@ impl Knowledge {
         .await?;
         let tag_rows = client
             .query(
-                "SELECT t, COUNT(*)::bigint \
+                &format!(
+                    "SELECT t, COUNT(*)::bigint \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
-                  AND r.id=COALESCE(a.published_revision_id, a.active_revision_id) \
+                  AND r.id=COALESCE(a.published_revision_id, a.taken_down_revision_id, a.active_revision_id) \
                   AND r.deleted_at IS NULL, \
                  LATERAL unnest(r.tags) AS t \
-                 WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
+                 WHERE a.tenant_id=$1 AND a.deleted_at IS NULL AND {} \
                  GROUP BY t ORDER BY 2 DESC, 1 ASC LIMIT 30",
-                &[&scope.tenant()],
+                    readers::readable(2)
+                ),
+                &[&scope.tenant(), &closed],
             )
             .await?;
         let tags = tag_rows
@@ -711,6 +752,7 @@ impl Knowledge {
             return Ok(Vec::new());
         }
         let cap = i64::try_from(limit.clamp(1, 20)).unwrap_or(5);
+        let closed = readers::closed(&**client, &scope).await?;
         query_revisions(
             &**client,
             &format!(
@@ -721,11 +763,13 @@ impl Knowledge {
                    AND (r.expires_at IS NULL OR r.expires_at > now()) \
                    AND (r.search_vector @@ websearch_to_tsquery('english', $2) \
                         OR r.simple_search_vector @@ websearch_to_tsquery('simple', bilibi_searchable($2))) \
+                   AND {} \
                  ORDER BY ts_rank_cd(r.search_vector, websearch_to_tsquery('english', $2)) DESC, \
                           r.useful_count DESC, a.id DESC \
-                 LIMIT $3"
+                 LIMIT $3",
+                readers::readable(4)
             ),
-            &[&scope.tenant(), &trimmed, &cap],
+            &[&scope.tenant(), &trimmed, &cap, &closed],
         )
         .await
     }

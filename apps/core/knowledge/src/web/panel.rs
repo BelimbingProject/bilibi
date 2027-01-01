@@ -264,7 +264,7 @@ impl RecordKnowledgePanel {
                     .knowledge
                     .fresh(&**client, scope, crate::VIEW)
                     .await?;
-                crate::categories::categories_on(&**client, &fresh, "internal").await?
+                crate::readers::OpenCategories::on(&**client, &fresh).await?
             };
             body.push(&modal.render(
                 &anchor,

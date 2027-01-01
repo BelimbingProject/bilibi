@@ -217,6 +217,18 @@ pub trait ApprovalAdapter: Send + Sync {
         false
     }
 
+    /// Whether the requester may still read the record. The decision notice
+    /// carries its name, so it is not sent when this is false.
+    fn may_tell_requester<'a>(
+        &'a self,
+        _sql: &'a Transaction<'_>,
+        _scope: &'a Scope,
+        _subject: &'a Subject,
+        _requester: i64,
+    ) -> OwnerFuture<'a, bool> {
+        Box::pin(async { Ok(true) })
+    }
+
     /// Only an amount safe to show every routed recipient on To do.
     /// Never infer it from private policy facts or a formatted summary.
     fn todo_amount(&self, _subject: &ApprovalSubject) -> Option<bilibi_notifications::TodoAmount> {

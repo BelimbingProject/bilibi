@@ -10,7 +10,7 @@ use super::{
     tabs_admin::{LanguageModal, TemplateModal},
     uploads, Pages, INDEX, REVISIONS,
 };
-use crate::{Category, Search};
+use crate::{readers::OpenCategories, Search};
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::KeptColumns;
 use bilibi_tenancy::Scope;
@@ -116,6 +116,7 @@ impl KnowledgeIndex {
                     BuiltinColumn::new("audience", "Audience")
                         .grid_field("core_knowledge_articles.audience"),
                     BuiltinColumn::new("category", "Category"),
+                    BuiltinColumn::new("readers", "Who can read"),
                     BuiltinColumn::new("language", "Language")
                         .grid_field("core_knowledge_articles.language"),
                     BuiltinColumn::new("status", "Status")
@@ -207,7 +208,7 @@ impl KnowledgeIndex {
                 .knowledge
                 .fresh(&**client, scope, crate::VIEW)
                 .await?;
-            crate::categories::categories_on(&**client, &fresh, "internal").await?
+            OpenCategories::on(&**client, &fresh).await?
         };
         let clock = self.pages.clock(db, scope).await?;
 
@@ -350,8 +351,16 @@ impl KnowledgeIndex {
                 can_publish,
             )?);
         }
-        if let Some(cat_modal) = &self.category_modal {
-            body.push(&render_category_modal(cat_modal, &categories)?);
+        if let Some(cat_modal) = self.category_modal.as_ref().filter(|_| can_manage) {
+            let client = db.get().await?;
+            let knowledge = &self.pages.knowledge;
+            let checked = cat_modal.check(knowledge, &**client, scope).await?;
+            body.push(&render_category_modal(
+                cat_modal,
+                &knowledge.managed_categories(&**client, scope).await?,
+                &knowledge.reader_choices(&**client, scope).await?,
+                checked.as_ref(),
+            )?);
         }
         if let Some(tpl_modal) = &self.tabs_state.template_modal {
             body.push(&TemplateModal::render(tpl_modal)?);
@@ -384,7 +393,7 @@ impl KnowledgeIndex {
         &mut self,
         db: &mut Db,
         scope: &Scope,
-        categories: &[Category],
+        categories: &OpenCategories,
         languages: &[crate::Language],
         clock: &super::Clock,
         can_author: bool,
@@ -409,7 +418,7 @@ impl KnowledgeIndex {
             }
         }
         let cat_names: HashMap<i64, &str> =
-            categories.iter().map(|c| (c.id, c.name.as_str())).collect();
+            (categories.list.iter().map(|c| (c.id, c.name.as_str()))).collect();
 
         let mut controls = vec![
             ToolbarControl::search(
@@ -456,9 +465,9 @@ impl KnowledgeIndex {
                 ],
             ),
         ];
-        if !categories.is_empty() {
+        if !categories.list.is_empty() {
             let mut opts = vec![Choice::new("All categories", "all")];
-            for c in categories {
+            for c in &categories.list {
                 opts.push(Choice::new(&c.name, c.id.to_string()));
             }
             controls.push(ToolbarControl::select(
@@ -519,6 +528,10 @@ impl KnowledgeIndex {
                         audience_badge_for(&rev.audience, rev.for_support),
                     )
                     .cell("category", Cell::text(cat_text))
+                    .slot(
+                        "readers",
+                        Html::text(&categories.who(rev.category_id, &rev.audience, &rev.status)),
+                    )
                     .cell(
                         "language",
                         Cell::text(
@@ -553,7 +566,8 @@ impl KnowledgeIndex {
             "knowledge-articles-pager",
             counts,
             &ARTICLES_SPEC.page_sizes,
-        ));
+        ))
+        .phone_columns(&["title", "status", "audience", "category", "readers"]);
         self.columns.apply_to(&mut table);
         table.event = "articles_grid";
         table.caption = "Knowledge articles";
@@ -645,7 +659,7 @@ impl KnowledgeIndex {
                     .knowledge
                     .fresh(&**client, scope, crate::AUTHOR)
                     .await?;
-                match crate::gaps::check_closes_gap(&**client, fresh.tenant(), gap_id).await {
+                match crate::gaps::check_closes_gap(&**client, &fresh, gap_id).await {
                     Ok(gap) => {
                         self.uploads.clear(super::UPLOAD_FILES);
                         self.create_modal = Some(NewArticleModal::for_gap(&gap));

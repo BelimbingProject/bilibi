@@ -2,7 +2,8 @@
 //! phrasing, normalized topic deduplication, automatic resolution when a linked
 //! article publishes, and 90-day retention respecting legal holds.
 use crate::{
-    localizations::valid_code, store, Knowledge, Reference, CUSTOMER_ASK, GAP_RECORD, MANAGE, VIEW,
+    links, localizations::valid_code, readers, store, Knowledge, Reference, CUSTOMER_ASK,
+    GAP_RECORD, MANAGE, VIEW,
 };
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_personal_data::RecordHolds;
@@ -179,6 +180,31 @@ const SELECT_GAP: &str = "SELECT id, audience, language, topic, sample_question,
     to_json(expires_at)#>>'{}' AS expires_at, \
     version FROM core_knowledge_gaps";
 
+/// SQL: the article written for this question, if any, is open to the reader,
+/// with the closed categories in parameter `closed`.
+fn open_gap(closed: usize) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM core_knowledge_articles a \
+            JOIN core_knowledge_revisions shown ON shown.tenant_id=a.tenant_id \
+             AND shown.id=COALESCE(a.published_revision_id, a.taken_down_revision_id, a.active_revision_id) \
+            WHERE a.tenant_id=core_knowledge_gaps.tenant_id AND a.id=core_knowledge_gaps.article_id \
+              AND shown.category_id = ANY(${closed}::bigint[]))"
+    )
+}
+
+/// Whether `scope` may read the article written for a question.
+async fn answer_open(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    article: i64,
+) -> Result<bool> {
+    match links::article_exists(client, scope, article).await {
+        Ok(()) => Ok(true),
+        Err(Error::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn decode_gap(row: &Row) -> Gap {
     let source = row
         .get::<_, Option<String>>("source_kind")
@@ -315,9 +341,9 @@ impl Knowledge {
         input: &GapInput,
     ) -> Result<Value> {
         let (scope, prepared) = self.check_gap_input(client, scope, input).await?;
-        let existing: Option<(i64, i32)> = client
+        let existing = client
             .query_opt(
-                "SELECT id, ask_count FROM core_knowledge_gaps \
+                "SELECT id, ask_count, article_id FROM core_knowledge_gaps \
                  WHERE tenant_id=$1 AND audience=$2 AND language=$3 AND topic_hash=$4 AND status='open'",
                 &[
                     &scope.tenant(),
@@ -326,11 +352,17 @@ impl Knowledge {
                     &prepared.topic_hash,
                 ],
             )
-            .await?
-            .map(|r| (r.get(0), r.get(1)));
+            .await?;
+        let mut existing: Option<(i64, i32, Option<i64>)> =
+            existing.map(|r| (r.get(0), r.get(1), r.get(2)));
+        if let Some((_, _, Some(article))) = existing {
+            if !answer_open(client, &scope, article).await? {
+                existing = None;
+            }
+        }
         Ok(json!({
-            "existing_gap_id": existing.map(|(id, _)| id),
-            "ask_count": existing.map_or(1, |(_, n)| n + 1),
+            "existing_gap_id": existing.map(|(id, _, _)| id),
+            "ask_count": existing.map_or(1, |(_, n, _)| n + 1),
             "audience": prepared.audience,
             "language": prepared.language,
             "topic": prepared.topic,
@@ -363,7 +395,13 @@ impl Knowledge {
             )
             .await?;
 
-        tx.mutate(move |sql| {
+        let (topic, sample_question, source) = (
+            prepared.topic.clone(),
+            prepared.sample_question.clone(),
+            prepared.source.clone(),
+        );
+
+        let gap = tx.mutate(move |sql| {
             Box::pin(async move {
                 let existing = sql
                     .query_opt(
@@ -468,7 +506,22 @@ impl Knowledge {
                 ))
             })
         })
-        .await
+        .await?;
+        match gap.article_id {
+            // Somebody is answering it where this asker may not read, so they
+            // get back only what they asked.
+            Some(article) if !answer_open(tx.sql(), &scope, article).await? => Ok(Gap {
+                topic,
+                sample_question,
+                source,
+                ask_count: 1,
+                article_id: None,
+                first_asked_at: gap.last_asked_at.clone(),
+                version: 1,
+                ..gap
+            }),
+            _ => Ok(gap),
+        }
     }
 
     pub async fn gaps(&self, db: &Db, scope: &Scope, query: &GapQuery) -> Result<GapPage> {
@@ -507,16 +560,28 @@ impl Knowledge {
         let language = query.language.as_deref().filter(|s| !s.is_empty());
         let text = query.text.trim();
 
-        const PREDICATE: &str = "tenant_id=$1 \
+        let closed = readers::closed(client, &scope).await?;
+        let predicate = format!(
+            "tenant_id=$1 \
             AND ($2::text IS NULL OR status=$2) \
             AND ($3::text IS NULL OR audience=$3) \
             AND ($4::text IS NULL OR language=$4) \
-            AND ($5='' OR strpos(lower(topic), lower($5)) > 0 OR strpos(lower(sample_question), lower($5)) > 0)";
+            AND ($5='' OR strpos(lower(topic), lower($5)) > 0 OR strpos(lower(sample_question), lower($5)) > 0) \
+            AND {}",
+            open_gap(6)
+        );
 
         let total: i64 = client
             .query_one(
-                &format!("SELECT count(*) FROM core_knowledge_gaps WHERE {PREDICATE}"),
-                &[&scope.tenant(), &status, &audience, &language, &text],
+                &format!("SELECT count(*) FROM core_knowledge_gaps WHERE {predicate}"),
+                &[
+                    &scope.tenant(),
+                    &status,
+                    &audience,
+                    &language,
+                    &text,
+                    &closed,
+                ],
             )
             .await?
             .get(0);
@@ -524,8 +589,8 @@ impl Knowledge {
         let rows = client
             .query(
                 &format!(
-                    "{SELECT_GAP} WHERE {PREDICATE} \
-                     ORDER BY ask_count DESC, last_asked_at DESC, id DESC LIMIT $6 OFFSET $7"
+                    "{SELECT_GAP} WHERE {predicate} \
+                     ORDER BY ask_count DESC, last_asked_at DESC, id DESC LIMIT $7 OFFSET $8"
                 ),
                 &[
                     &scope.tenant(),
@@ -533,6 +598,7 @@ impl Knowledge {
                     &audience,
                     &language,
                     &text,
+                    &closed,
                     &query.page_size,
                     &offset,
                 ],
@@ -557,10 +623,14 @@ impl Knowledge {
         version: i64,
     ) -> Result<Gap> {
         let scope = self.fresh(client, scope, MANAGE).await?;
+        let closed = readers::closed(client, &scope).await?;
         let row = client
             .query_opt(
-                &format!("{SELECT_GAP} WHERE tenant_id=$1 AND id=$2"),
-                &[&scope.tenant(), &id],
+                &format!(
+                    "{SELECT_GAP} WHERE tenant_id=$1 AND id=$2 AND {}",
+                    open_gap(3)
+                ),
+                &[&scope.tenant(), &id, &closed],
             )
             .await?
             .ok_or(Error::NotFound)?;
@@ -618,13 +688,17 @@ impl Knowledge {
 
 pub(crate) async fn check_closes_gap(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     gap_id: i64,
 ) -> Result<Gap> {
+    let closed = readers::closed(client, scope).await?;
     let row = client
         .query_opt(
-            &format!("{SELECT_GAP} WHERE tenant_id=$1 AND id=$2"),
-            &[&tenant, &gap_id],
+            &format!(
+                "{SELECT_GAP} WHERE tenant_id=$1 AND id=$2 AND {}",
+                open_gap(3)
+            ),
+            &[&scope.tenant(), &gap_id, &closed],
         )
         .await?
         .ok_or_else(|| Error::refused("Unanswered question could not be found."))?;

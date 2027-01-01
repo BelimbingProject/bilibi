@@ -68,9 +68,22 @@ static GAPS_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub(crate) enum ConfirmTarget {
-    Category { id: i64, version: i64, name: String },
-    Template { id: i64, version: i64, name: String },
-    Language { id: i64, code: String, name: String },
+    Category {
+        id: i64,
+        version: i64,
+        name: String,
+        detail: String,
+    },
+    Template {
+        id: i64,
+        version: i64,
+        name: String,
+    },
+    Language {
+        id: i64,
+        code: String,
+        name: String,
+    },
 }
 
 pub(crate) struct TabsState {

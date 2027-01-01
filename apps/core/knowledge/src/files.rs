@@ -1,7 +1,9 @@
 //! Private `base/media` attachment ownership (`core.knowledge.article`),
 //! staging for 1-step `article.create` and `article.save`, bounded 4 MiB AI
 //! file reads (`core.knowledge.file.read`), and portal customer downloads.
-use crate::{portal, store, Knowledge, AUTHOR, FILE_RECORD, MANAGE, MAX_FILES, PORTAL_VIEW, VIEW};
+use crate::{
+    portal, readers, store, Knowledge, AUTHOR, FILE_RECORD, MANAGE, MAX_FILES, PORTAL_VIEW, VIEW,
+};
 use bilibi_agent_api::{inline_file, InlineFile, INLINE_READ_BYTES};
 use bilibi_authz::{authorize_portal, authorize_proof, holds_proof};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
@@ -88,11 +90,15 @@ impl SubjectOwner for KnowledgeFiles {
                 .ok()
                 .filter(|n| *n > 0)
                 .ok_or(Error::NotFound)?;
+            let closed = readers::closed(client, scope).await?;
             let row = client
                 .query_opt(
-                    "SELECT author_id FROM core_knowledge_articles \
-                     WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-                    &[&scope.tenant(), &article_id],
+                    &format!(
+                        "SELECT a.author_id FROM core_knowledge_articles a \
+                         WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL AND {}",
+                        readers::article_open(3)
+                    ),
+                    &[&scope.tenant(), &article_id, &closed],
                 )
                 .await?
                 .ok_or(Error::NotFound)?;
@@ -149,6 +155,7 @@ impl SubjectOwner for KnowledgeFiles {
                     return Err(Error::NotFound);
                 }
                 portal::enforce_installed_portal_hooks(client, &portal).await?;
+                let closed = readers::closed(client, scope).await?;
                 let visible = client
                     .query_opt(
                         "SELECT 1 FROM core_knowledge_files f \
@@ -160,8 +167,9 @@ impl SubjectOwner for KnowledgeFiles {
                          WHERE f.tenant_id=$1 AND f.public_id=$2 \
                            AND NOT f.staff_only AND r.status='published' AND r.audience='external' \
                            AND (r.expires_at IS NULL OR r.expires_at > now()) \
+                           AND (r.category_id = ANY($3)) IS NOT TRUE \
                          LIMIT 1",
-                        &[&scope.tenant(), &attachment_public_id],
+                        &[&scope.tenant(), &attachment_public_id, &closed],
                     )
                     .await?
                     .is_some();
@@ -171,23 +179,28 @@ impl SubjectOwner for KnowledgeFiles {
                     Err(Error::NotFound)
                 };
             }
-            let bound = client
+            // One file may sit on several revisions; any the reader may open
+            // is enough, and one on closed revisions only is not theirs.
+            let closed = readers::closed(client, scope).await?;
+            let bound: Option<bool> = client
                 .query_opt(
-                    "SELECT 1 FROM core_knowledge_files f \
-                     JOIN core_knowledge_revisions r \
-                       ON r.tenant_id=f.tenant_id AND r.id=f.revision_id AND r.deleted_at IS NULL \
-                     JOIN core_knowledge_articles a \
-                       ON a.tenant_id=r.tenant_id AND a.id=r.article_id AND a.deleted_at IS NULL \
-                     WHERE f.tenant_id=$1 AND f.public_id=$2 \
-                     LIMIT 1",
-                    &[&scope.tenant(), &attachment_public_id],
+                    &format!(
+                        "SELECT bool_or({}) FROM core_knowledge_files f \
+                         JOIN core_knowledge_revisions r \
+                           ON r.tenant_id=f.tenant_id AND r.id=f.revision_id AND r.deleted_at IS NULL \
+                         JOIN core_knowledge_articles a \
+                           ON a.tenant_id=r.tenant_id AND a.id=r.article_id AND a.deleted_at IS NULL \
+                         WHERE f.tenant_id=$1 AND f.public_id=$2",
+                        readers::readable(3)
+                    ),
+                    &[&scope.tenant(), &attachment_public_id, &closed],
                 )
                 .await?
-                .is_some();
-            if bound {
-                authorize_proof(client, scope, VIEW).await
-            } else {
-                self.authorize(client, scope, action, subject_id).await
+                .and_then(|row| row.get(0));
+            match bound {
+                Some(true) => authorize_proof(client, scope, VIEW).await,
+                Some(false) => Err(Error::NotFound),
+                None => self.authorize(client, scope, action, subject_id).await,
             }
         })
     }
@@ -378,15 +391,19 @@ impl Knowledge {
                 .await
                 .map_err(|e| bilibi_agent_api::Error::Backend(e.into()))?;
             let fresh_scope = self.fresh(&**client, scope, VIEW).await?;
+            let closed = readers::closed(&**client, &fresh_scope).await?;
             let row = client
                 .query_opt(
-                    "SELECT f.name FROM core_knowledge_files f \
-                     JOIN core_knowledge_revisions r \
-                       ON r.tenant_id=f.tenant_id AND r.id=f.revision_id AND r.deleted_at IS NULL \
-                     JOIN core_knowledge_articles a \
-                       ON a.tenant_id=r.tenant_id AND a.id=r.article_id AND a.deleted_at IS NULL \
-                     WHERE f.tenant_id=$1 AND f.revision_id=$2 AND f.public_id=$3",
-                    &[&fresh_scope.tenant(), &revision_id, &public_id],
+                    &format!(
+                        "SELECT f.name FROM core_knowledge_files f \
+                         JOIN core_knowledge_revisions r \
+                           ON r.tenant_id=f.tenant_id AND r.id=f.revision_id AND r.deleted_at IS NULL \
+                         JOIN core_knowledge_articles a \
+                           ON a.tenant_id=r.tenant_id AND a.id=r.article_id AND a.deleted_at IS NULL \
+                         WHERE f.tenant_id=$1 AND f.revision_id=$2 AND f.public_id=$3 AND {}",
+                        readers::readable(4)
+                    ),
+                    &[&fresh_scope.tenant(), &revision_id, &public_id, &closed],
                 )
                 .await
                 .map_err(|e| bilibi_agent_api::Error::Backend(e.into()))?
@@ -459,6 +476,7 @@ impl Knowledge {
                 return Err(Error::NotFound);
             }
             portal::enforce_portal_hooks(&**client, &fresh, &self.portal_hooks).await?;
+            let closed = readers::closed(&**client, fresh.scope()).await?;
             let exists = client
                 .query_opt(
                     "SELECT 1 FROM core_knowledge_files f \
@@ -469,8 +487,9 @@ impl Knowledge {
                       AND a.published_revision_id=r.id AND a.deleted_at IS NULL \
                      WHERE f.tenant_id=$1 AND a.id=$2 AND f.public_id=$3 \
                        AND NOT f.staff_only AND r.status='published' AND r.audience='external' \
-                       AND (r.expires_at IS NULL OR r.expires_at > now())",
-                    &[&fresh.scope().tenant(), &article_id, &public_id],
+                       AND (r.expires_at IS NULL OR r.expires_at > now()) \
+                       AND (r.category_id = ANY($4)) IS NOT TRUE",
+                    &[&fresh.scope().tenant(), &article_id, &public_id, &closed],
                 )
                 .await?
                 .is_some();

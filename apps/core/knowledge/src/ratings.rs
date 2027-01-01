@@ -1,6 +1,6 @@
 //! Article usefulness votes (`core_knowledge_votes`), daily deduplicated views
 //! (`core_knowledge_views`), and staff usefulness summaries.
-use crate::{store, Knowledge, PORTAL_VIEW, RATING_RECORD, VIEW};
+use crate::{readers, store, Knowledge, PORTAL_VIEW, RATING_RECORD, VIEW};
 use bilibi_authz::authorize_portal;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::{PortalScope, Scope};
@@ -448,6 +448,7 @@ impl Knowledge {
     pub async fn usefulness(&self, db: &mut Db, scope: &Scope) -> Result<UsefulnessSummary> {
         let client = db.get().await?;
         let scope = self.fresh(&**client, scope, VIEW).await?;
+        let closed = readers::closed(&**client, &scope).await?;
         let row = client
             .query_one(
                 "SELECT \
@@ -459,8 +460,9 @@ impl Knowledge {
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
                  WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
-                   AND r.status='published' AND (r.expires_at IS NULL OR r.expires_at > now())",
-                &[&scope.tenant()],
+                   AND r.status='published' AND (r.expires_at IS NULL OR r.expires_at > now()) \
+                   AND (r.category_id = ANY($2)) IS NOT TRUE",
+                &[&scope.tenant(), &closed],
             )
             .await?;
         Ok(UsefulnessSummary {

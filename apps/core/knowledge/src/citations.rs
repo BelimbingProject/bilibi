@@ -1,6 +1,6 @@
 //! Citation keys, live verification (`check_citations`), and staff trace.
 use crate::{
-    ask::audience_allows, passages, store, Knowledge, Revision, AUDIENCES, MAX_CITED, VIEW,
+    ask::audience_allows, passages, readers, store, Knowledge, Revision, AUDIENCES, MAX_CITED, VIEW,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -208,6 +208,9 @@ impl Knowledge {
             live_by_article(client, &scope, &article_ids, "internal").await?
         };
 
+        // Superseded text is quoted too, so the audience's closed categories
+        // hold for an older revision as they do for the live one.
+        let closed = readers::closed_for(client, &scope, audience).await?;
         let mut historical = BTreeMap::<i64, Option<Revision>>::new();
         for c in citations {
             let is_live = served
@@ -215,7 +218,12 @@ impl Knowledge {
                 .is_some_and(|r| r.id == c.revision_id);
             if !is_live && !historical.contains_key(&c.revision_id) {
                 let loaded = match store::revision(client, &scope, c.revision_id).await {
-                    Ok(rev) if !rev.published_at.trim().is_empty() => Some(rev),
+                    Ok(rev)
+                        if !rev.published_at.trim().is_empty()
+                            && rev.category_id.is_none_or(|id| !closed.contains(&id)) =>
+                    {
+                        Some(rev)
+                    }
                     Ok(_) | Err(Error::NotFound) => None,
                     Err(err) => return Err(err),
                 };

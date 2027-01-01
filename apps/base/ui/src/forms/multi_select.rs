@@ -309,6 +309,25 @@ impl MultiSelect {
         }
     }
 
+    /// The heading drawn above local option `index`.
+    pub fn group_heading(&self, index: &usize) -> Option<&str> {
+        super::group_heading(&self.options, *index)
+    }
+
+    /// The local option whose heading names option `index`'s group.
+    pub fn group_start(&self, index: &usize) -> Option<usize> {
+        super::group_start(&self.options, *index)
+    }
+
+    /// The count beside the label. With nothing chosen the prompt below says
+    /// so, and a zero beside "All staff" would contradict it.
+    pub fn count_label(&self) -> String {
+        match self.selected_count() {
+            0 => String::new(),
+            n => format!("({n} selected)"),
+        }
+    }
+
     pub fn selected_count(&self) -> usize {
         if self.is_server_search() {
             self.selected.len()

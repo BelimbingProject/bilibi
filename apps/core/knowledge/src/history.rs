@@ -1,6 +1,6 @@
 //! The History of the knowledge pages.
 use crate::{
-    store, web::SERVICE, ARTICLE_RECORD, AUTHOR, CATEGORY_RECORD, LANGUAGE_RECORD, MANAGE,
+    readers, store, web::SERVICE, ARTICLE_RECORD, AUTHOR, CATEGORY_RECORD, LANGUAGE_RECORD, MANAGE,
     TEMPLATE_RECORD,
 };
 use bilibi_authz::history::{holds_any, Editors, HistorySet, RecordEditors, Shows};
@@ -72,6 +72,19 @@ impl RecordEditors for Authors {
             let Some(revision) = row.get::<_, Option<i64>>(0) else {
                 return Ok(false);
             };
+            // History quotes every revision, so one the reader may not open
+            // closes all of it.
+            let closed = readers::closed(&**client, scope).await?;
+            let hidden = client
+                .query_opt(
+                    "SELECT 1 FROM core_knowledge_revisions \
+                     WHERE tenant_id=$1 AND article_id=$2 AND category_id = ANY($3) LIMIT 1",
+                    &[&scope.tenant(), &id, &closed],
+                )
+                .await?;
+            if hidden.is_some() {
+                return Ok(false);
+            }
             let revision = store::revision(&**client, scope, revision).await?;
             Ok(manager
                 || revision.author_id == scope.user()
