@@ -12,14 +12,14 @@
 
 {#- A timestamp, typed through every lens: both server texts ride along so the
     browser follows the reader's clock . -#}
-{% macro instant(id, i) %}<time{% if !id.is_empty() %} id="{{ id }}"{% endif %} datetime="{{ i.iso }}" data-format="{{ i.format }}" data-precision="{{ i.precision }}" data-mode="{{ i.mode }}" data-text-company="{{ i.company }}" data-text-utc="{{ i.utc }}" data-follow-shell="true" data-hook="DateTime" class="tabular-nums">{{ i.text }}</time>{% endmacro %}
+{% macro instant(id, i) %}<time{% if !id.is_empty() %} id="{{ id }}"{% endif %} datetime="{{ i.iso }}" data-format="{{ i.format }}" data-precision="{{ i.precision }}" data-mode="{{ i.mode }}" data-text-company="{{ i.company }}" data-text-utc="{{ i.utc }}" data-follow-shell="true" data-hook="DateTime" class="whitespace-nowrap tabular-nums">{{ i.text }}</time>{% endmacro %}
 
 {#- A cell's text: a typed instant or date through the timestamp markup,
     anything else as text, an empty text as a dash. -#}
 {% macro text(id, cell, blank) %}
 {%- match cell.typed -%}
 {%- when bilibi_ui::flex_table::Typed::Instant(i) -%}{% call instant(id=id, i=i) %}{% endcall %}
-{%- when bilibi_ui::flex_table::Typed::Date { iso, text } -%}<time id="{{ id }}" datetime="{{ iso }}" class="tabular-nums">{{ text }}</time>
+{%- when bilibi_ui::flex_table::Typed::Date { iso, text } -%}<time id="{{ id }}" datetime="{{ iso }}" class="whitespace-nowrap tabular-nums">{{ text }}</time>
 {%- when bilibi_ui::flex_table::Typed::Text -%}{% if cell.text.is_empty() %}{% if !blank %}<span class="text-ink-faint">—</span>{% endif %}{% else %}<span class="truncate">{{ cell.text }}</span>{% endif %}
 {%- endmatch -%}
 {% endmacro %}

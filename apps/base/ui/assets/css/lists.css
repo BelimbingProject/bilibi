@@ -15,6 +15,13 @@
   container-name: flex-table;
 }
 
+/* Dates and timestamps keep one line inside a table cell. */
+[data-table-region] time,
+.flex-table time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .flex-table [data-viewport] td[data-phone-role="actions"] .ui-button {
   white-space: nowrap;
 }
@@ -106,7 +113,7 @@
 
   /* A nowrap badge or value used to widen the card and open a blank stretch
    * under the name. On a card the text wraps inside the line it was given. */
-  .flex-table:not([data-phone-table]) [data-viewport] td:is([data-phone-role="name"], [data-phone-role="status"], [data-phone-role="field"]) :is([data-badge], .whitespace-nowrap, .truncate) {
+  .flex-table:not([data-phone-table]) [data-viewport] td:is([data-phone-role="name"], [data-phone-role="status"], [data-phone-role="field"]) :is([data-badge], .whitespace-nowrap, .truncate):not(time) {
     white-space: normal;
     overflow: visible;
     text-overflow: clip;

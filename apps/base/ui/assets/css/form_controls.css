@@ -30,6 +30,17 @@
   transform: translateY(-50%);
   pointer-events: none;
 }
+/* A toolbar combobox shows the same chevron in the same place as a select. */
+.ui-combobox-chevron {
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  display: inline-flex;
+  width: 1rem;
+  height: 1rem;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
 
 /* Forms multi_select, using Bilibi's canonical inset chip layout. */
 .ui-multi-field {
