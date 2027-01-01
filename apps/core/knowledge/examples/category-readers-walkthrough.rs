@@ -79,6 +79,18 @@ fn ensure(cond: bool, msg: impl Into<String>) -> Result<(), BoxError> {
     }
 }
 
+/// How many articles a saved category took from or gave to `people`.
+fn count(saved: &Value, side: &str, people: &str) -> i64 {
+    let groups = saved["effect"].as_array().into_iter().flatten();
+    groups
+        .filter(|group| {
+            let listed = group[side].as_array().into_iter().flatten();
+            listed.into_iter().any(|one| one == people)
+        })
+        .filter_map(|group| group["count"].as_i64())
+        .sum()
+}
+
 /// One signed-in account.
 struct Person {
     name: &'static str,
@@ -471,6 +483,16 @@ impl Desk {
         Ok(i64::try_from(rows.len())?)
     }
 
+    /// Who can read a category, as its managers are told.
+    async fn rule(&self, db: &mut Db, who: &Person, category: i64) -> Result<String, BoxError> {
+        let all = self
+            .read(db, &who.scope, "core.knowledge.category.list", json!({}))
+            .await?;
+        let mut rows = all["categories"].as_array().into_iter().flatten();
+        let found = rows.find(|one| one["id"] == category).ok_or("category")?;
+        Ok(found["who_can_read"].as_str().ok_or("rule")?.to_owned())
+    }
+
     /// Set who can read a category, from its current version.
     async fn limit(
         &self,
@@ -667,7 +689,7 @@ async fn main() -> Result<(), BoxError> {
             "INSERT INTO user_desks(tenant_id,user_id,company_id) \
              VALUES(1,1,1),(1,2,1),(1,2,{COMPANY}),(1,3,1),(1,4,1),(1,7,1) ON CONFLICT DO NOTHING; \
              INSERT INTO roles(tenant_id,name,code,is_system,grant_all) \
-             VALUES(1,'Payroll team','payroll_team',false,false); \
+             VALUES(1,'Payroll team','payroll_team',false,false),(1,'Bonus team','bonus_team',false,false); \
              INSERT INTO principal_roles(tenant_id,user_id,role_id) \
              SELECT 1,3,id FROM roles WHERE tenant_id=1 AND code='payroll_team';"
         ))
@@ -711,6 +733,12 @@ async fn main() -> Result<(), BoxError> {
         .get()
         .await?
         .query_one("SELECT id FROM roles WHERE code='payroll_team'", &[])
+        .await?
+        .get(0);
+    let other_role: i64 = db
+        .get()
+        .await?
+        .query_one("SELECT id FROM roles WHERE code='bonus_team'", &[])
         .await?
         .get(0);
     let person: i64 = db
@@ -804,10 +832,12 @@ async fn main() -> Result<(), BoxError> {
     )?;
     ensure(
         lost >= 2
-            && saved["effect"]["hidden_from_you"] == lost
-            && saved["effect"]["hidden_from_some_staff"] == lost
-            && saved["effect"]["opened_to_more_staff"] == 0,
-        format!("the manager is told of the {lost} articles they lose: {saved}"),
+            && count(&saved, "hidden_from", "you") == lost
+            && count(&saved, "hidden_from", "some_staff") == lost
+            && count(&saved, "opened_to", "more_staff") == 0
+            && saved["effect"].as_array().is_some_and(|all| all.len() == 1)
+            && saved["effect"][0]["titles"][0].is_string(),
+        format!("the manager is told of the {lost} articles they lose, by name and once: {saved}"),
     )?;
     desk.expect(db, &payroll, &top, true, "holds the role")
         .await?;
@@ -1207,16 +1237,31 @@ async fn main() -> Result<(), BoxError> {
         .limit(db, &manager, bonus, json!({"roles": [role]}))
         .await?;
     ensure(
-        narrower["effect"]["opened_to_more_staff"] == 0,
+        count(&narrower, "opened_to", "more_staff") == 0,
         "a narrower limit opens nothing",
+    )?;
+    let rule = desk.rule(db, &manager, bonus).await?;
+    ensure(
+        rule == "Staff with the Payroll team role",
+        format!("the narrower limit says it all: {rule}"),
+    )?;
+    desk.limit(db, &manager, bonus, json!({"roles": [other_role]}))
+        .await?;
+    let rule = desk.rule(db, &manager, bonus).await?;
+    ensure(
+        rule == "Staff with the Bonus team role who are also in Company 004 or have the Payroll team role",
+        format!("both limits are told: {rule}"),
     )?;
     let wider = desk.limit(db, &manager, bonus, Value::Null).await?;
     ensure(
-        wider["effect"]["opened_to_more_staff"]
-            .as_i64()
-            .is_some_and(|n| n >= 1)
-            && wider["effect"]["opened_to_all_staff"] == 0,
-        format!("back to the wider limit above, the gain is counted: {wider}"),
+        count(&wider, "opened_to", "more_staff") >= 1
+            && count(&wider, "opened_to", "all_staff") == 0
+            && wider["effect"][0]["titles"] == json!([]),
+        format!("back to the wider limit above, the gain is counted without names: {wider}"),
+    )?;
+    ensure(
+        desk.rule(db, &manager, bonus).await? == desk.rule(db, &manager, pay).await?,
+        "a category with no limit of its own says the one above it",
     )?;
 
     println!("== 6. customers and partners read no limited category");
@@ -1338,7 +1383,7 @@ async fn main() -> Result<(), BoxError> {
         if !visible {
             let saved = desk.limit(db, &manager, shared, only.clone()).await?;
             ensure(
-                saved["effect"]["hidden_from_customers"] == 1,
+                count(&saved, "hidden_from", "customers") == 1,
                 "the save counts the help article customers lose",
             )?;
         }
@@ -1395,8 +1440,8 @@ async fn main() -> Result<(), BoxError> {
         if !visible {
             let saved = desk.limit(db, &manager, shared, Value::Null).await?;
             ensure(
-                saved["effect"]["opened_to_all_staff"] == 1
-                    && saved["effect"]["opened_to_customers"] == 1,
+                count(&saved, "opened_to", "all_staff") == 1
+                    && count(&saved, "opened_to", "customers") == 1,
                 "the save counts the article all staff and customers gain",
             )?;
         }
@@ -1570,9 +1615,7 @@ async fn main() -> Result<(), BoxError> {
     println!("== 9. opened again, every path answers everyone");
     let opened = desk.limit(db, &manager, pay, Value::Null).await?;
     ensure(
-        opened["effect"]["opened_to_all_staff"]
-            .as_i64()
-            .is_some_and(|n| n >= 2),
+        count(&opened, "opened_to", "all_staff") >= 2,
         "the save counts the articles all staff gain",
     )?;
     for who in everyone {

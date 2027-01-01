@@ -2,8 +2,8 @@
 //! detection, sibling ordering, and audience-filtered counts. Who may read one
 //! is in `readers`.
 use crate::{
-    effect::{effect_on, Next, ReadersEffect},
-    readers::{self, CategoryReaders, ReadersChange},
+    effect::{effect_on, ReadersEffect},
+    readers::{self, CategoryReaders, Limits, ReadersChange},
     store, Knowledge, CATEGORY_RECORD, MANAGE, VIEW,
 };
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
@@ -43,13 +43,15 @@ pub struct CategoryInput {
 pub struct ManagedCategory {
     #[serde(flatten)]
     pub category: Category,
-    /// Who it is limited to; `None` is all staff. A category above may limit
-    /// it further.
+    /// The limit it sets itself. A category above may limit it further.
     pub readers: Option<CategoryReaders>,
+    /// Everyone who can read it, in words, with the limits above it counted in.
+    pub who_can_read: String,
     /// Whether the manager asking may read its articles.
     pub readable: bool,
-    /// Published articles that customers can read. None under a limit.
-    pub customer_articles: i64,
+    /// Published articles with the audience `external`. Customers can read
+    /// them unless a limit holds here.
+    pub external_count: i64,
 }
 
 impl Deref for ManagedCategory {
@@ -80,16 +82,19 @@ impl Deref for SavedCategory {
 /// A checked category save: the limit it will have and what that changes.
 struct CheckedSave {
     name: String,
-    before: Option<CategoryReaders>,
-    readers: Option<CategoryReaders>,
-    readable: bool,
-    effect: ReadersEffect,
+    readers: CheckedReaders,
 }
 
 /// Who can read a category now and after a change, and what the change does.
 pub(crate) struct CheckedReaders {
     pub before: Option<CategoryReaders>,
     pub after: Option<CategoryReaders>,
+    /// Every limit as it is now and as it will be.
+    limits: (Limits, Limits),
+    /// Everyone it lets in afterwards, and with no limit of its own; `None` is
+    /// all staff.
+    pub who: Option<String>,
+    pub who_above: Option<String>,
     pub readable: bool,
     pub effect: ReadersEffect,
 }
@@ -164,23 +169,35 @@ pub(crate) async fn managed_on(
     scope: &Scope,
 ) -> Result<Vec<ManagedCategory>> {
     let closed = readers::closed(client, scope).await?;
-    let limited = readers::limited(client, scope.tenant()).await?;
-    let mut limits = readers::readers_on(client, scope.tenant()).await?;
-    let for_customers: HashMap<i64, i64> = list_on(client, scope.tenant(), "external", &limited)
-        .await?
-        .into_iter()
-        .map(|c| (c.id, c.published_count))
-        .collect();
+    let limits = Limits::on(client, scope.tenant()).await?;
+    let external = external_counts(client, scope.tenant()).await?;
     Ok(list_on(client, scope.tenant(), "internal", &[])
         .await?
         .into_iter()
-        .map(|category| ManagedCategory {
-            readers: limits.remove(&category.id),
-            readable: !closed.contains(&category.id),
-            customer_articles: for_customers.get(&category.id).copied().unwrap_or(0),
-            category,
+        .map(|category| {
+            let external_count = external.get(&category.id).copied().unwrap_or(0);
+            ManagedCategory {
+                readers: limits.own(category.id).cloned(),
+                who_can_read: readers::category_readers(
+                    limits.who(Some(category.id)),
+                    category.published_count,
+                    external_count,
+                ),
+                readable: !closed.contains(&category.id),
+                external_count,
+                category,
+            }
         })
         .collect())
+}
+
+/// Published external articles by category.
+pub(crate) async fn external_counts(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+) -> Result<HashMap<i64, i64>> {
+    let all = list_on(client, tenant, "external", &[]).await?;
+    Ok(all.into_iter().map(|c| (c.id, c.published_count)).collect())
 }
 
 async fn list_on(
@@ -305,9 +322,9 @@ impl Knowledge {
             "parent_id": input.parent_id,
             "name": checked.name,
             "position": input.position,
-            "readers": checked.readers,
-            "readable": checked.readable,
-            "effect": checked.effect,
+            "readers": checked.readers.after,
+            "readable": checked.readers.readable,
+            "effect": checked.readers.effect,
         }))
     }
 
@@ -322,21 +339,20 @@ impl Knowledge {
         change: &ReadersChange,
     ) -> Result<CheckedReaders> {
         let scope = self.fresh(client, scope, MANAGE).await?;
-        let before = match id {
-            Some(id) => readers::readers_on(client, scope.tenant())
-                .await?
-                .remove(&id),
-            None => None,
-        };
+        let now = Limits::on(client, scope.tenant()).await?;
+        let before = id.and_then(|id| now.own(id).cloned());
         let after = readers::check_change(client, &scope, before.as_ref(), change).await?;
-        let next = Next::Saved {
-            parent,
-            readers: after.as_ref(),
-        };
-        let (effect, readable) = effect_on(client, &scope, id, next).await?;
+        // No category has the ID 0, so a new one can use it here.
+        let at = Some(id.unwrap_or(0));
+        let mut next = now.clone();
+        next.set(id.unwrap_or(0), parent, after.clone());
+        let (effect, readable) = effect_on(client, &scope, (&now, &next), id, at).await?;
         Ok(CheckedReaders {
             before,
             after,
+            who: next.who(at),
+            who_above: next.who(parent),
+            limits: (now, next),
             readable,
             effect,
         })
@@ -372,15 +388,11 @@ impl Knowledge {
             }
         }
         check_no_cycle(client, scope.tenant(), input.id, input.parent_id).await?;
-        let checked = self
-            .check_readers(client, &scope, input.id, input.parent_id, &input.readers)
-            .await?;
         Ok(CheckedSave {
             name: name.to_owned(),
-            before: checked.before,
-            readers: checked.after,
-            readable: checked.readable,
-            effect: checked.effect,
+            readers: self
+                .check_readers(client, &scope, input.id, input.parent_id, &input.readers)
+                .await?,
         })
     }
 
@@ -395,15 +407,16 @@ impl Knowledge {
         }
         let scope = self.fresh(tx.sql(), scope, MANAGE).await?;
         store::lock(tx.sql(), &scope).await?;
-        let checked = self.check_save(tx.sql(), &scope, input).await?;
+        let CheckedSave { name, readers } = self.check_save(tx.sql(), &scope, input).await?;
         let tenant = scope.tenant();
-        let CheckedSave {
-            name,
+        let CheckedReaders {
             before,
-            readers: after,
+            after,
+            limits: (now, next),
             readable,
             effect,
-        } = checked;
+            ..
+        } = readers;
         let limit = after.clone();
         let parent_id = input.parent_id;
         let position = input.position;
@@ -411,7 +424,8 @@ impl Knowledge {
         let expected_ver = input.version;
         let category = tx.mutate(move |sql| {
             Box::pin(async move {
-                let who = |readers: &Option<CategoryReaders>| readers::audit(readers.as_ref());
+                // A new category was checked as 0.
+                let who = next.audit(target_id.unwrap_or(0));
                 if let Some(id) = target_id {
                     let row = sql
                         .query_opt(
@@ -447,8 +461,8 @@ impl Knowledge {
                         vec![Change {
                             kind: CATEGORY_RECORD.into(),
                             id,
-                            old: json!({"name": old_name, "parent_id": old_parent, "position": old_pos, "who_can_read": who(&before), "version": cur_ver}),
-                            new: json!({"name": saved.name, "parent_id": saved.parent_id, "position": saved.position, "who_can_read": who(&after), "version": saved.version}),
+                            old: json!({"name": old_name, "parent_id": old_parent, "position": old_pos, "who_can_read": now.audit(id), "version": cur_ver}),
+                            new: json!({"name": saved.name, "parent_id": saved.parent_id, "position": saved.position, "who_can_read": who, "version": saved.version}),
                         }],
                     ))
                 } else {
@@ -470,7 +484,7 @@ impl Knowledge {
                             kind: CATEGORY_RECORD.into(),
                             id: saved.id,
                             old: json!({}),
-                            new: json!({"name": saved.name, "parent_id": saved.parent_id, "position": saved.position, "who_can_read": who(&after), "version": saved.version}),
+                            new: json!({"name": saved.name, "parent_id": saved.parent_id, "position": saved.position, "who_can_read": who, "version": saved.version}),
                         }],
                     ))
                 }
@@ -599,11 +613,10 @@ impl Knowledge {
         let parent_id: Option<i64> = row.get(1);
         let limited = readers::limited(client, scope.tenant()).await?;
         let moves_to = parent_id.filter(|parent| limited.contains(parent));
-        let next = Next::Deleted {
-            articles: moves_to,
-            below: parent_id,
-        };
-        let (effect, _) = effect_on(client, &scope, Some(id), next).await?;
+        let now = Limits::on(client, scope.tenant()).await?;
+        let mut next = now.clone();
+        next.remove(id);
+        let (effect, _) = effect_on(client, &scope, (&now, &next), Some(id), moves_to).await?;
         Ok(Deletion {
             name: row.get(0),
             parent_id,
@@ -628,7 +641,7 @@ impl Knowledge {
         store::lock(tx.sql(), &scope).await?;
         let deletion = self.check_deletion(tx.sql(), &scope, id, version).await?;
         let tenant = scope.tenant();
-        let limit = readers::readers_on(tx.sql(), tenant).await?.remove(&id);
+        let limit = Limits::on(tx.sql(), tenant).await?.audit(id);
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let (old_parent, moves_to) = (deletion.parent_id, deletion.moves_to);
@@ -657,7 +670,7 @@ impl Knowledge {
                     vec![Change {
                         kind: CATEGORY_RECORD.into(),
                         id,
-                        old: json!({"name": deletion.name, "parent_id": old_parent, "who_can_read": readers::audit(limit.as_ref()), "version": version}),
+                        old: json!({"name": deletion.name, "parent_id": old_parent, "who_can_read": limit, "version": version}),
                         new: json!({}),
                     }],
                 ))

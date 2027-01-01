@@ -528,9 +528,9 @@ impl KnowledgeIndex {
                         audience_badge_for(&rev.audience, rev.for_support),
                     )
                     .cell("category", Cell::text(cat_text))
-                    .cell(
+                    .slot(
                         "readers",
-                        Cell::text(categories.who(rev.category_id, &rev.audience, &rev.status)),
+                        Html::text(&categories.who(rev.category_id, &rev.audience, &rev.status)),
                     )
                     .cell(
                         "language",

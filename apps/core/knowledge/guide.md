@@ -40,7 +40,8 @@ Call `core.knowledge.category.list`, then `core.knowledge.category.save` with th
 - Categories below follow the limit above.
 - Customers and partners read no limited category.
 - Leave `parent_id` out to keep the category where it is. `null` moves it to the top level, away from any limit above it.
-- The preview's `effect` counts the articles the change opens or closes. Tell the person before saving when `hidden_from_you`, `hidden_from_customers` or any `opened_to_…` count is above 0. `readable: false` means they will not be able to open the category's articles.
+- `who_can_read` on `core.knowledge.category.list` is the rule in words, with every limit above the category counted in.
+- The preview's `effect` lists the articles the change moves, each in one entry: `count`, the first `titles`, `hidden_from` and `opened_to`. Tell the person before saving whenever it is not empty. `titles` is empty for articles they cannot open. `readable: false` means they will not be able to open the category's articles.
 - `hidden_draft` on `core.knowledge.article.get` is a draft in a category you cannot read. A knowledge manager may delete it with `core.knowledge.article.delete`.
 - An article you cannot read answers as not found.
 

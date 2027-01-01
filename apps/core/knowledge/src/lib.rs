@@ -39,7 +39,7 @@ pub use ask::{Answer, AskQuery, CustomerAskQuery, Passage, Unanswered};
 pub use authoring::{CreateArticleInput, SaveArticleInput, SectionPatch};
 pub use categories::{Category, CategoryInput, ManagedCategory, SavedCategory};
 pub use citations::{Citation, Cited, CitedStatus, Traced};
-pub use effect::ReadersEffect;
+pub use effect::{MovedArticles, People, ReadersEffect};
 pub use files::ArticleFile;
 pub use gaps::{normalize_topic, scrub_pii, Gap, GapInput, GapPage, GapQuery};
 pub use links::{LinkWriteGuard, RelatedLink, UnlinkTarget};

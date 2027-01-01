@@ -2,7 +2,7 @@
 use super::{list::KnowledgeIndex, render, tabs::ConfirmTarget};
 use crate::{
     categories::CheckedReaders,
-    readers::{who_can_read, CategoryReaders, ReaderChoices, ReadersChange},
+    readers::{category_readers, CategoryReaders, ReaderChoices, ReadersChange},
     Knowledge, ManagedCategory, SavedCategory,
 };
 
@@ -130,7 +130,7 @@ impl CategoryModal {
     /// manager first. Empty when nobody notices.
     fn will_change(&self, checked: &CheckedReaders) -> String {
         let mut sentences = checked.effect.before_saving();
-        if !self.hidden && !checked.readable && checked.effect.hidden_from_you == 0 {
+        if !self.hidden && !checked.readable && !checked.effect.hides_from_you() {
             sentences.insert(0, CANNOT_OPEN.into());
         }
         sentences.join(" ")
@@ -177,19 +177,10 @@ impl CategoryModal {
 
 const CANNOT_OPEN: &str = "You will not be able to open articles in this category.";
 
-/// Who can read a category with no limit, customers included.
-fn without_limit(category: &ManagedCategory) -> String {
-    match (category.customer_articles, category.published_count) {
-        (0, _) => "All staff".into(),
-        (some, all) if some == all => "All staff and customers".into(),
-        (some, all) => format!("All staff. Customers can read {some} of {all} articles"),
-    }
-}
-
 /// What a saved category did to who reads its articles, for the dialog.
 fn saved_notice(saved: &SavedCategory, was_hidden: bool) -> (StatusKind, String) {
     let mut sentences = saved.effect.after_saving();
-    if !was_hidden && !saved.readable && saved.effect.hidden_from_you == 0 {
+    if !was_hidden && !saved.readable && !saved.effect.hides_from_you() {
         sentences.insert(0, "You cannot open articles in this category.".into());
     }
     let kind = match sentences.is_empty() {
@@ -242,29 +233,16 @@ pub(crate) fn render_category_modal(
             .value(&state.parent_id)
             .options(parent_choices),
     )?);
-    let limits = categories
-        .iter()
-        .filter_map(|c| Some((c.id, c.readers.clone()?)))
-        .collect();
-    let who = |own: Option<&CategoryReaders>, parent: Option<i64>| {
-        who_can_read(own, parent, categories, &limits)
-    };
-    // With nothing chosen, the limit above holds, or customers may read too.
-    let open = match state.parent() {
-        Some(parent) if who(None, Some(parent)).is_some() => categories
-            .iter()
-            .find(|c| c.id == parent)
-            .map(|c| format!("Same as {}", c.name)),
-        _ => None,
-    };
     let editing = categories
         .iter()
         .find(|c| state.editing_id.is_some_and(|(id, _)| id == c.id));
-    let open = open.unwrap_or_else(|| match editing {
-        Some(c) => without_limit(c),
-        None => "All staff".into(),
-    });
-    let chosen = checked.and_then(|checked| who(checked.after.as_ref(), state.parent()));
+    // With nothing chosen, the limits above hold, or customers may read too.
+    let open = category_readers(
+        checked.and_then(|checked| checked.who_above.clone()),
+        editing.map_or(0, |c| c.published_count),
+        editing.map_or(0, |c| c.external_count),
+    );
+    let chosen = checked.and_then(|checked| checked.who.clone());
     form_fields.push(&render(state.readers_field(choices, open, chosen))?);
     let will_change = checked.map_or_else(String::new, |checked| state.will_change(checked));
     if !will_change.is_empty() {
@@ -336,7 +314,6 @@ pub(crate) fn render_category_modal(
         .map_err(|_| Error::Internal)?;
         let mut rows = Vec::new();
         for c in categories {
-            let who = who(c.readers.as_ref(), c.parent_id);
             let mut actions = render(IconButton {
                 id: &format!("knowledge-cat-edit-{}", c.id),
                 event: "edit_category",
@@ -355,10 +332,8 @@ pub(crate) fn render_category_modal(
             })?);
             let mut row = bilibi_ui::FlexRow::new(c.id.to_string())
                 .cell("name", bilibi_ui::flex_table::Cell::text(&c.name))
-                .cell(
-                    "readers",
-                    bilibi_ui::flex_table::Cell::text(who.unwrap_or_else(|| without_limit(c))),
-                )
+                // A slot wraps; a text cell would cut the sentence or scroll.
+                .slot("readers", Html::text(&c.who_can_read))
                 .cell(
                     "published",
                     bilibi_ui::flex_table::Cell::text(c.published_count.to_string()),

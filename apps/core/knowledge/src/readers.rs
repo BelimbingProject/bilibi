@@ -288,10 +288,9 @@ pub enum ReadersChange {
     },
 }
 
-/// The limits of the tenant's categories, by category. One with no entry is
-/// open to all staff. Companies carry the name the company directory gives them,
+/// The limits the tenant's categories set themselves, by category. Companies carry the name the company directory gives them,
 /// so a limit reads as its picker does.
-pub(crate) async fn readers_on(
+async fn readers_on(
     client: &(impl GenericClient + Sync),
     tenant: i64,
 ) -> Result<HashMap<i64, CategoryReaders>> {
@@ -323,11 +322,6 @@ pub(crate) async fn readers_on(
     Ok(all)
 }
 
-/// The limit as History and the audit log show it.
-pub(crate) fn audit(readers: Option<&CategoryReaders>) -> String {
-    readers.map_or_else(|| "All staff".into(), CategoryReaders::names)
-}
-
 /// "A", "A or B", "A, B or C".
 fn any_of(readers: &[Reader]) -> String {
     let names: Vec<&str> = readers.iter().map(|reader| reader.name.as_str()).collect();
@@ -343,51 +337,169 @@ impl CategoryReaders {
         self.companies.is_empty() && self.roles.is_empty()
     }
 
-    /// Who it lets in, in words: staff of any of its companies and holders of
-    /// any of its roles; `Nobody` when all it named have been deleted.
-    pub(crate) fn names(&self) -> String {
-        let companies = any_of(&self.companies);
-        let roles = any_of(&self.roles);
+    fn mixed(&self) -> bool {
+        !self.companies.is_empty() && !self.roles.is_empty()
+    }
+
+    /// Who it lets in: staff of any of its companies and holders of any of its
+    /// roles.
+    fn names(&self) -> String {
+        let (companies, roles) = (any_of(&self.companies), any_of(&self.roles));
         match (companies.is_empty(), roles.is_empty()) {
-            (true, true) => "Nobody".into(),
             (false, true) => format!("Staff in {companies}"),
             (true, false) => format!("Staff with the {roles} role"),
-            (false, false) => format!("Staff in {companies}, or with the {roles} role"),
+            _ => format!("Staff in {companies}, or with the {roles} role"),
+        }
+    }
+
+    /// The same as a clause after "who": "are also in A or have the B role".
+    fn clause(&self, also: &str) -> String {
+        let (companies, roles) = (any_of(&self.companies), any_of(&self.roles));
+        match (companies.is_empty(), roles.is_empty()) {
+            (false, true) => format!("are {also}in {companies}"),
+            (true, false) => format!("{also}have the {roles} role"),
+            _ => format!("are {also}in {companies} or have the {roles} role"),
         }
     }
 }
 
-/// Who may read a category that has the limit `own` and sits under `parent`, in
-/// words, with the nearest limit above it; `None` is all staff. `categories`
-/// holds every category above it.
-pub(crate) fn who_can_read<T: std::ops::Deref<Target = Category>>(
-    own: Option<&CategoryReaders>,
-    parent: Option<i64>,
-    categories: &[T],
-    limits: &HashMap<i64, CategoryReaders>,
-) -> Option<String> {
-    let find = |id: i64| categories.iter().map(|c| &**c).find(|c| c.id == id);
-    let mut above = parent.and_then(find);
-    // The tree holds no loop; the count only bounds the walk.
-    for _ in 0..categories.len() {
-        match above {
-            Some(parent) if !limits.contains_key(&parent.id) => {
-                above = parent.parent_id.and_then(find);
+/// Who passes every one of `limits`, in one sentence without its full stop.
+/// `Nobody` when all that one of them named has been deleted.
+fn who_passes(limits: &[&CategoryReaders]) -> String {
+    if limits.iter().any(|limit| limit.is_empty()) {
+        return "Nobody".into();
+    }
+    // A wider limit says nothing beside a narrower one.
+    let sets: Vec<Limit> = limits.iter().map(|limit| limit.limit()).collect();
+    let wider = |at: usize| {
+        (0..sets.len()).any(|other| {
+            other != at
+                && sets[other].is_subset(&sets[at])
+                && (sets[other] != sets[at] || other < at)
+        })
+    };
+    let mut kept: Vec<&CategoryReaders> = (limits.iter().enumerate())
+        .filter(|(at, _)| !wider(*at))
+        .map(|(_, limit)| *limit)
+        .collect();
+    // "Staff in A who also have the B role" needs a first limit of one kind.
+    kept.sort_by_key(|limit| limit.mixed());
+    let Some((first, rest)) = kept.split_first() else {
+        return "All staff".into();
+    };
+    let Some((second, rest)) = rest.split_first() else {
+        return first.names();
+    };
+    let mut text = if first.mixed() {
+        format!("Staff who {}, and who ", first.clause(""))
+    } else {
+        format!("{} who ", first.names())
+    };
+    text.push_str(&second.clause("also "));
+    for limit in rest {
+        text.push_str(", and who ");
+        text.push_str(&limit.clause("also "));
+    }
+    text
+}
+
+/// The tenant's category tree and the limit each category sets itself.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Limits {
+    parents: HashMap<i64, Option<i64>>,
+    own: HashMap<i64, CategoryReaders>,
+}
+
+impl Limits {
+    pub async fn on(client: &(impl GenericClient + Sync), tenant: i64) -> Result<Self> {
+        let parents = client
+            .query(
+                "SELECT id, parent_id FROM core_knowledge_categories WHERE tenant_id=$1",
+                &[&tenant],
+            )
+            .await?;
+        Ok(Self {
+            parents: parents.iter().map(|row| (row.get(0), row.get(1))).collect(),
+            own: readers_on(client, tenant).await?,
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.own.is_empty()
+    }
+
+    pub fn own(&self, category: i64) -> Option<&CategoryReaders> {
+        self.own.get(&category)
+    }
+
+    pub fn set(&mut self, category: i64, parent: Option<i64>, readers: Option<CategoryReaders>) {
+        self.parents.insert(category, parent);
+        match readers {
+            Some(readers) => self.own.insert(category, readers),
+            None => self.own.remove(&category),
+        };
+    }
+
+    /// Deletes a category: those below it move to its parent.
+    pub fn remove(&mut self, category: i64) {
+        let parent = self.parents.remove(&category).flatten();
+        self.own.remove(&category);
+        for above in self.parents.values_mut() {
+            if *above == Some(category) {
+                *above = parent;
             }
-            _ => break,
         }
     }
-    let inherited = above.and_then(|parent| Some((parent, limits.get(&parent.id)?)));
-    match (own, inherited) {
-        (own, None) => own.map(CategoryReaders::names),
-        (Some(own), Some(_)) if own.is_empty() => Some(own.names()),
-        (Some(own), Some((parent, limit))) if !limit.is_empty() => Some(format!(
-            "{}. “{}” above also limits them to s{}",
-            own.names(),
-            parent.name,
-            &limit.names()[1..]
-        )),
-        (_, Some((parent, limit))) => Some(format!("{} (from “{}”)", limit.names(), parent.name)),
+
+    /// The limits that hold in `category`: its own and every one above it.
+    pub fn holding(&self, category: Option<i64>) -> Vec<&CategoryReaders> {
+        let mut found = Vec::new();
+        let mut at = category;
+        // The tree holds no loop; the count only bounds the walk.
+        for _ in 0..=self.parents.len() {
+            let Some(id) = at else { break };
+            found.extend(self.own.get(&id));
+            at = self.parents.get(&id).copied().flatten();
+        }
+        found
+    }
+
+    pub fn below(&self, category: i64) -> Vec<i64> {
+        let mut found = vec![category];
+        let mut next = 0;
+        while let Some(&parent) = found.get(next) {
+            let children = self.parents.iter().filter(|(_, p)| **p == Some(parent));
+            let new: Vec<i64> = children
+                .map(|(id, _)| *id)
+                .filter(|id| !found.contains(id))
+                .collect();
+            found.extend(new);
+            next += 1;
+        }
+        found
+    }
+
+    /// Who can read `category` under all the limits that hold there, in words;
+    /// `None` when none does and all staff can.
+    pub fn who(&self, category: Option<i64>) -> Option<String> {
+        let holding = self.holding(category);
+        (!holding.is_empty()).then(|| who_passes(&holding))
+    }
+
+    /// The same as History and the audit log show it.
+    pub fn audit(&self, category: i64) -> String {
+        (self.who(Some(category))).unwrap_or_else(|| "All staff".into())
+    }
+}
+
+/// Who can read a category, customers included: `limit` from [`Limits::who`],
+/// its published articles and how many of them are external.
+pub(crate) fn category_readers(limit: Option<String>, published: i64, external: i64) -> String {
+    match limit {
+        Some(limit) => limit,
+        None if external == 0 => "All staff".into(),
+        None if external == published => "All staff and customers".into(),
+        None => format!("All staff. Customers can read {external} of {published} articles"),
     }
 }
 
@@ -395,28 +507,23 @@ pub(crate) fn who_can_read<T: std::ops::Deref<Target = Category>>(
 /// an article's category.
 pub(crate) struct OpenCategories {
     pub list: Vec<Category>,
-    limits: HashMap<i64, CategoryReaders>,
+    limits: Limits,
+    external: HashMap<i64, i64>,
 }
 
 impl OpenCategories {
     pub async fn on(client: &(impl GenericClient + Sync), scope: &Scope) -> Result<Self> {
         Ok(Self {
             list: categories::categories_on(client, scope, "internal").await?,
-            limits: readers_on(client, scope.tenant()).await?,
+            limits: Limits::on(client, scope.tenant()).await?,
+            external: categories::external_counts(client, scope.tenant()).await?,
         })
-    }
-
-    fn limit(&self, category: i64) -> Option<String> {
-        let all: Vec<&Category> = self.list.iter().collect();
-        let parent = all.iter().find(|c| c.id == category)?.parent_id;
-        who_can_read(self.limits.get(&category), parent, &all, &self.limits)
     }
 
     /// Who can read an article in `category`, customers included.
     pub fn who(&self, category: Option<i64>, audience: &str, status: &str) -> String {
-        let limit = category.and_then(|id| self.limit(id));
         let external = audience == "external";
-        match (limit, status) {
+        match (self.limits.who(category), status) {
             (Some(limit), _) if external => format!("{limit}. Not customers"),
             (Some(limit), _) => limit,
             (None, "published") if external => "All staff and customers".into(),
@@ -427,20 +534,25 @@ impl OpenCategories {
         }
     }
 
-    /// The category picker of an article with this audience and status. Who
-    /// could read it there follows each name once any category is limited.
+    /// The category picker of an article with this audience and status. Once
+    /// any category is limited, each name is followed by who can read the
+    /// category, as the Categories dialog says it.
     pub fn choices(&self, audience: &str, status: &str) -> Vec<Choice> {
-        let who = |category: Option<i64>| match self.limits.is_empty() {
+        let shown = |who: String| match self.limits.is_empty() {
             true => String::new(),
-            false => self.who(category, audience, status),
+            false => who,
         };
-        let mut choices = vec![Choice::new("No category", "").detail(who(None))];
-        choices.extend(
-            self.list
-                .iter()
-                .map(|c| Choice::new(&c.name, c.id.to_string()).detail(who(Some(c.id)))),
-        );
-        choices
+        let none = Choice::new("No category", "").detail(shown(self.who(None, audience, status)));
+        let each = self.list.iter().map(|c| {
+            let external = self.external.get(&c.id).copied().unwrap_or(0);
+            let limit = self.limits.who(Some(c.id));
+            Choice::new(&c.name, c.id.to_string()).detail(shown(category_readers(
+                limit,
+                c.published_count,
+                external,
+            )))
+        });
+        std::iter::once(none).chain(each).collect()
     }
 }
 
