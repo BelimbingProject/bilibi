@@ -49,6 +49,13 @@ async fn reviewed(
     Ok(input)
 }
 
+async fn overrides(db: &mut Db, contracts: &PageContracts, scope: &Scope) -> Result<Value> {
+    let input = json!({});
+    Ok(contracts
+        .read(db, scope, "base.templates.print.overrides", &input)
+        .await?)
+}
+
 fn publish(mut input: Value, title: &str) -> PlannedOperation {
     input["layout"] = json!(contract::EN.replace("Production sheet", title));
     PlannedOperation {
@@ -438,6 +445,58 @@ async fn main() -> Result<()> {
         .commit(db, &manager, &Held(&manager), &[stale])
         .await
         .is_err());
+
+    // Published print overrides are listed only for the current company unless
+    // the reader reaches the whole tenant, and name each company from the one
+    // directory read, not one lookup per company.
+    db.get().await?.execute(
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,2,1),(1,2,2) ON CONFLICT DO NOTHING",
+        &[],
+    ).await?;
+    let viewer1 = {
+        let client = db.get_mut().await?;
+        authentication
+            .authenticate_session(&**client, 1, 2, None, Some(1), "walkthrough".into())
+            .await?
+    };
+    let viewer2 = {
+        let client = db.get_mut().await?;
+        authentication
+            .authenticate_session(&**client, 1, 2, None, Some(2), "walkthrough".into())
+            .await?
+    };
+    let listed = overrides(db, &contracts, &viewer1).await?;
+    let rows = listed["result"].as_array().ok_or("overrides not a list")?;
+    assert!(rows
+        .iter()
+        .any(|row| row["key"] == contract::KEY && row["company_id"].is_null()));
+    let manager2 = {
+        let client = db.get_mut().await?;
+        authentication
+            .authenticate_session(&**client, 1, 1, None, Some(2), "walkthrough".into())
+            .await?
+    };
+    let company2_review = reviewed(db, &contracts, &manager2, Some(2)).await?;
+    let second = apply(
+        db,
+        &plans,
+        &manager2,
+        &publish(company2_review, "Second company sheet"),
+    )
+    .await?;
+    for scope in [&manager, &manager2, &viewer2] {
+        let listed = overrides(db, &contracts, scope).await?;
+        let rows = listed["result"].as_array().ok_or("overrides not a list")?;
+        assert!(rows.iter().any(|row| {
+            row["key"] == contract::KEY
+                && row["company_id"] == 2
+                && row["company_name"] == "Company 002"
+                && row["revision"] == second
+        }));
+    }
+    let listed = overrides(db, &contracts, &viewer1).await?;
+    let rows = listed["result"].as_array().ok_or("overrides not a list")?;
+    assert!(!rows.iter().any(|row| row["company_id"] == 2));
 
     println!("Print scope, private draft PDF, stale approvals, and restore marker passed");
     Ok(())
