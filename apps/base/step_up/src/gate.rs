@@ -411,24 +411,6 @@ impl StepUp {
         }
         Ok(false)
     }
-    /// Read another account in the scope's tenant, using the caller's read
-    /// connection (including an operation preview's read-only transaction).
-    pub async fn enrolled_for(
-        &self,
-        sql: &dyn ProofClient,
-        scope: &Scope,
-        user: i64,
-    ) -> Result<bool> {
-        self.enrolled_in(
-            sql,
-            FactorAccount {
-                tenant: scope.tenant(),
-                user,
-                company: scope.current_company().map(|company| company.get()),
-            },
-        )
-        .await
-    }
     /// Fan out in deterministic order inside the owner's mutation boundary.
     /// A marker lets mutate poison failures/cancellation even for a no-op hook.
     pub async fn lifecycle(
@@ -1498,16 +1480,6 @@ impl StepUp {
         self.declared(key).ok_or(Error::NotFound)?;
         let (choices, floors) = self.stored_on(client, scope).await?;
         Ok(json!({"choice": choices.get(key), "floor": floors.get(key)}))
-    }
-
-    /// Stored snapshots for all declared operations, read in one policy query.
-    pub async fn policy_snapshots_on(
-        &self,
-        client: &dyn ReadClient,
-        scope: &Scope,
-    ) -> Result<Value> {
-        let (choices, floors) = self.stored_on(client, scope).await?;
-        Ok(self.snapshots_from(&choices, &floors))
     }
 
     /// Snapshots and effective rules from one stored-policy read.

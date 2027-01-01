@@ -306,14 +306,6 @@ impl ListColumns {
         }
         params
     }
-    /// The visible built-ins: slot/value columns, removable, with no
-    /// alternative lenses.
-    pub fn column_views(&self) -> Vec<&BuiltinColumn> {
-        self.visible_ids()
-            .iter()
-            .filter_map(|id| self.builtins.iter().find(|c| &c.id == id))
-            .collect()
-    }
     /// The visible columns as `FlexTable` takes them: a built-in is drawn by
     /// the list's own fragment of the same id (`FlexRow::slot`), an offered
     /// one by the cell loaded with it.

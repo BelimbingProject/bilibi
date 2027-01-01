@@ -178,27 +178,6 @@ impl Reviews {
         }
     }
 
-    /// Open and refused reviews for the signed-in person, newest first.
-    /// Empty while viewing as someone else. Titles are the card's own words.
-    pub async fn open_for(
-        &self,
-        db: &Db,
-        scope: &bilibi_tenancy::Scope,
-    ) -> Result<Vec<(String, String)>> {
-        if scope.impersonator().is_some() {
-            return Ok(Vec::new());
-        }
-        let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        let rows = client
-            .query(
-                "SELECT id,COALESCE(card#>>'{operation,title}','AI changes') FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND status IN ('open','refused') ORDER BY created_at DESC LIMIT 5",
-                &[&scope.tenant(), &scope.user()],
-            )
-            .await
-            .map_err(bilibi_database::Error::from)?;
-        Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
-    }
-
     /// Return the existing ID on an exact replacement retry.
     async fn create(
         &self,

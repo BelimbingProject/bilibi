@@ -81,10 +81,6 @@ pub const MANAGE: &str = "admin.system.software.manage";
 pub const STEP_UP: &str = "base.software.change";
 /// Where the published catalogue is read from.
 pub const CATALOGUE_URL_KEY: &str = "software.catalogue_url";
-pub const ACTION_INSTALL: &str = "software.install";
-pub const ACTION_UNDO: &str = "software.undo";
-pub const ACTION_CANCEL: &str = "software.cancel";
-pub const ACTION_TRUST: &str = "software.trust";
 /// The action a worker's outcome is settled under (`Software::settle`).
 pub const ACTION_FINISHED: &str = "software.finished";
 /// The action a notification of a settled outcome is sent under.

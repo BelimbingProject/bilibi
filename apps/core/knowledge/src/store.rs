@@ -155,14 +155,6 @@ pub struct Discovery {
     pub facets: Facets,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Publication {
-    pub rows: Vec<Revision>,
-    pub total: i64,
-    pub page: i64,
-    pub page_size: i64,
-}
-
 pub(crate) const SELECT_REVISION: &str = "SELECT \
     r.id, a.id AS article_id, a.author_id, a.language, \
     a.parent_article_id, a.parent_number, r.certified_source_number, a.source_kind, a.source_id, \
@@ -699,35 +691,6 @@ impl Knowledge {
                 categories: cats,
                 tags,
             },
-        })
-    }
-
-    pub async fn published_page(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        audience: &str,
-        page: i64,
-        page_size: i64,
-    ) -> Result<Publication> {
-        let found = self
-            .discover(
-                db,
-                scope,
-                &Search {
-                    audience: Some(audience.to_owned()),
-                    published_only: true,
-                    page,
-                    page_size,
-                    ..Search::default()
-                },
-            )
-            .await?;
-        Ok(Publication {
-            rows: found.rows,
-            total: found.total,
-            page: found.page,
-            page_size: found.page_size,
         })
     }
 

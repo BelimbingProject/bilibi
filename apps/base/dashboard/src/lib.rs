@@ -329,9 +329,6 @@ impl Dashboard {
     pub fn sections(&self) -> Vec<&'static Widget> {
         self.placed(Placement::Section)
     }
-    pub fn fetch_widget(&self, id: &str) -> Option<&'static Widget> {
-        self.widgets().into_iter().find(|w| w.id == id)
-    }
     fn placed(&self, placement: Placement) -> Vec<&'static Widget> {
         self.entries
             .iter()

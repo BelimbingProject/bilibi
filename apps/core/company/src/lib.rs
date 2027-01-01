@@ -618,28 +618,6 @@ impl CompanyService {
     ) -> Result<time_zone::TimeZone> {
         time_zone::read(&self.settings, client, scope, company_id).await
     }
-    /// Sets the company's own time zone, or clears it (`None`) so it follows the
-    /// tenant again: the `localization.timezone` setting at Company scope, in
-    /// one audited `settings.company.save` transaction.
-    pub async fn set_time_zone(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company_id: i64,
-        zone: Option<&str>,
-    ) -> std::result::Result<(), WriteError> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(
-                &mut *client,
-                scope.mutation_context("settings.company.save"),
-            )
-            .await?;
-        time_zone::write(&self.settings, &mut tx, scope, company_id, zone).await?;
-        tx.commit().await?;
-        Ok(())
-    }
     pub async fn save_as(&self, db: &mut Db, scope: &Scope, edit: &Edit) -> Result<()> {
         save_as(db, scope, edit, &self.mutations).await
     }
@@ -889,37 +867,6 @@ impl CompanyService {
         let outcome =
             departments::update_status(&mut tx, scope, company_id, department_id, status, version)
                 .await?;
-        finish(tx, matches!(outcome, departments::Outcome::Saved(_))).await?;
-        Ok(outcome)
-    }
-    /// Appoints or clears a department's head from the bound
-    /// `departments::HeadDirectory`, with the version the dialog loaded.
-    pub async fn update_department_head(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company_id: i64,
-        department_id: i64,
-        head_affiliation_id: Option<i64>,
-        version: i64,
-    ) -> std::result::Result<departments::Outcome, WriteError> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(
-                &mut *client,
-                scope.mutation_context("company.department.update"),
-            )
-            .await?;
-        let outcome = departments::update_head(
-            &mut tx,
-            scope,
-            company_id,
-            department_id,
-            head_affiliation_id,
-            version,
-        )
-        .await?;
         finish(tx, matches!(outcome, departments::Outcome::Saved(_))).await?;
         Ok(outcome)
     }
