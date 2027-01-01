@@ -158,7 +158,7 @@ impl PageVariant {
 /// themselves; it is public for the one member that is structurally not a
 /// link, a disclosure button such as the record-history trigger. Do not use it
 /// to style a control that changes data: that control is a button.
-pub const DEMOTED_ACTION_CLASS: &str = "inline-flex items-center gap-1 whitespace-nowrap text-sm text-link transition-colors hover:text-ink focus-visible:outline-none focus-visible:rounded-sm focus-visible:ring-1 focus-visible:ring-brand-strong/40";
+pub const DEMOTED_ACTION_CLASS: &str = "ui-touch-target inline-flex items-center gap-1 whitespace-nowrap text-sm text-link transition-colors hover:text-ink focus-visible:outline-none focus-visible:rounded-sm focus-visible:ring-1 focus-visible:ring-brand-strong/40";
 
 /// The default `count` of `section_heading`: no badge.
 pub const NO_COUNT: Option<usize> = None;
@@ -311,11 +311,12 @@ pub fn card_body_class(inner_class: &str) -> String {
     classes.join(" ")
 }
 
-/// The shared button owns its size: 24 px with 8 px side padding, on every
-/// pointer and width (`DESIGN.md`, Compact scale). Retain a caller's layout
-/// classes (`w-full`, `ml-auto`) but discard its padding, height and text-size
-/// utilities, including responsive and state-prefixed ones, so a page cannot
-/// give itself a larger or smaller button. The `button` macro applies it.
+/// The shared button owns its size: 24 px with 8 px side padding on a fine
+/// pointer, and 40 px minimum on a coarse pointer (`DESIGN.md`, Compact scale).
+/// Retain a caller's layout classes (`w-full`, `ml-auto`) but discard its
+/// padding, height and text-size utilities, including responsive and
+/// state-prefixed ones, so a page cannot give itself a larger or smaller
+/// button. The `button` macro applies it.
 pub fn button_class(class: &str) -> String {
     const SIZE_PREFIXES: [&str; 13] = [
         "p-", "px-", "py-", "pt-", "pr-", "pb-", "pl-", "ps-", "pe-", "h-", "min-h-", "max-h-",

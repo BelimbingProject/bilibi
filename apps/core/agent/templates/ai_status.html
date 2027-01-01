@@ -12,9 +12,12 @@
 <div id="app-ai" data-target="app-ai"{% if !chat_href.is_empty() %} data-ai-chat="{{ chat_href }}"{% endif %} class="relative flex shrink-0 items-center">
 {{ tag }}
 {% call fb::statusbar_panel(id="app-ai-panel", label="AI") %}
-<div class="flex items-center justify-between border-b border-line bg-surface-muted/50 px-3 py-2">
+<div class="flex items-center justify-between gap-2 border-b border-line bg-surface-muted/50 px-3 py-2">
 <span class="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">AI</span>
+<div class="flex items-center gap-2">
 <span id="app-ai-state" class="font-medium {% if connected %}text-ink{% else %}text-ink-muted{% endif %}">{{ state_text }}</span>
+<button type="button" data-statusbar-close aria-label="Close AI" title="Close AI" class="ui-icon-button grid shrink-0 place-items-center rounded-sm text-ink-muted transition hover:bg-surface-sunken hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40">{% call ui::icon(name="close", class="size-4") %}{% endcall %}</button>
+</div>
 </div>
 <div class="ui-stack ui-inset max-h-[70vh] overflow-y-auto">
 {% if !tenant_ai_enabled %}

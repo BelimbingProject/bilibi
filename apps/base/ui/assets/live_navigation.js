@@ -8,12 +8,23 @@
       && !document.querySelector(gateSelector);
   }
 
+  // The page scrolls in <main> on a wide screen, and in the document on a
+  // phone, where the top and status bars scroll away with it.
+  function scrollBox() {
+    const main = document.getElementById('app-content');
+    if (main) {
+      const overflow = getComputedStyle(main).overflowY;
+      if (overflow === 'auto' || overflow === 'scroll') return main;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
   function noteScroll(left) {
     const main = document.getElementById('app-content');
     // A page change under way already noted the page it leaves.
     if (!main || turning || stepped) return;
     scrolls.delete(left);
-    scrolls.set(left, main.scrollTop);
+    scrolls.set(left, scrollBox().scrollTop);
     if (scrolls.size > 50) scrolls.delete(scrolls.keys().next().value);
   }
 
@@ -112,7 +123,7 @@
     const anchor = left === undefined && turned.hash ? fragmentTarget(turned.hash) : null;
     const top = left || 0;
     if (anchor) anchor.scrollIntoView();
-    else main.scrollTop = top;
+    else scrollBox().scrollTop = top;
     settling = top ? {top, until: performance.now() + 3000} : null;
     const target = !anchor && [...main.querySelectorAll('[autofocus]')].find((el) => el.getClientRects().length);
     (target || main).focus({preventScroll: true});
@@ -128,8 +139,9 @@
   function settleScroll() {
     const main = document.getElementById('app-content');
     if (!main || performance.now() > settling.until) { settling = null; return; }
-    main.scrollTop = settling.top;
-    if (main.scrollTop >= settling.top) settling = null;
+    const box = scrollBox();
+    box.scrollTop = settling.top;
+    if (box.scrollTop >= settling.top) settling = null;
   }
   // The person scrolling ends the restoring.
   for (const name of ['wheel', 'touchmove', 'keydown', 'pointerdown']) {

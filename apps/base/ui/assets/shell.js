@@ -337,6 +337,10 @@
         panel.hidden = !open;
         this.trigger(panel)?.setAttribute('aria-expanded', String(open));
       }
+      for (const backdrop of this.root.querySelectorAll('[data-statusbar-backdrop]')) {
+        const panel = document.getElementById(backdrop.dataset.statusbarBackdrop || '');
+        backdrop.hidden = !(panel && panel.id === this.openPanelId);
+      }
     }
 
     // The AI tag opens the chat page beside the current page. On the chat page
@@ -1764,6 +1768,7 @@
         }
         pin.setAttribute('aria-pressed', String(pinned));
         pin.title = `${pinned ? 'Unpin' : 'Pin'} ${pin.getAttribute('aria-label')?.replace(/^(Pin|Unpin) /, '')}`;
+        pin.setAttribute('aria-label', pin.title);
       }
       this.pinned.hidden = items.length === 0;
       if (items.length === 0) this.setPinnedMenu(false);

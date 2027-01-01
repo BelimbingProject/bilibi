@@ -162,6 +162,13 @@
   height: 1rem;
 }
 
+.app-nav-menu .app-nav-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
 /* The pin and tile buttons sit in every sidebar row. Their 24px box set the
  * row to 24px even while the link stayed 14px, which is the loose menu the
  * owner saw; keep the box one line tall, and the full tap target on a coarse
@@ -360,11 +367,11 @@
 }
 
 .app-nav-menu .app-nav-caret-closed {
-  display: inline;
+  display: inline-flex;
 }
 
 .app-nav-menu [data-nav-expanded="true"] > .app-nav-parent .app-nav-caret-open {
-  display: inline;
+  display: inline-flex;
 }
 
 .app-nav-menu [data-nav-expanded="true"] > .app-nav-parent .app-nav-caret-closed {
@@ -466,5 +473,49 @@
     transition-property: transform, opacity;
     transition-duration: 200ms;
     transition-timing-function: ease-out;
+  }
+}
+
+/* On phones (below `sm` or any coarse pointer), the shell scrolls with the
+ * page instead of pinning the top bar and status bar around a fixed viewport:
+ * both bars scroll out of the way so they never cover the content. A fine
+ * pointer from `sm` up keeps the fixed height and inner scroll. */
+@media (max-width: 639px), (pointer: coarse) {
+  #app-shell {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  #app-workspace {
+    overflow: visible;
+  }
+
+  #app-content {
+    overflow: visible;
+  }
+}
+
+/* The off-canvas drawer stays fixed to the viewport while the page scrolls. */
+@media (max-width: 639px), (max-width: 1023px) and (pointer: coarse) {
+  #app-sidebar,
+  #app-sidebar-backdrop {
+    position: fixed;
+  }
+}
+
+@media (pointer: coarse) {
+  #app-statusbar {
+    padding-bottom: calc(0.25rem + env(safe-area-inset-bottom));
+  }
+
+  #app-sidebar-brand .ui-wordmark {
+    min-height: var(--spacing-control);
+  }
+
+  .ui-skip-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--spacing-control);
   }
 }

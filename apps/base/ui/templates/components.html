@@ -95,7 +95,8 @@
 {% endmacro %}
 
 {#- A control with the ledger geometry; a link when href is set (busy ignored).
-    One size everywhere: 24 px (--spacing-button) with 8 px side padding; class
+    One size for the pointer: 24 px (--spacing-button) with 8 px side padding
+    on a fine pointer, and 40 px (--spacing-control) on a coarse pointer; class
     keeps a caller's layout utilities only (bilibi_ui::button_class).
     working names the label the browser shows, disabled and aria-busy, from the
     click until the server replies. aria_busy announces

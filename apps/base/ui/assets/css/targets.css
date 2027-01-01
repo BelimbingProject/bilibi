@@ -1,10 +1,10 @@
-/* The shared button is one size everywhere: 24 px with 8 px side padding
- * (the `button` macro in templates/components.html), on phones and touch
- * screens too, so it reads with the sidebar's rows and the table text rather
- * than with a floating field. Pages never size a button: `button_class`
- * (src/components.rs) discards a caller's padding, height and text-size
- * utilities. Only the compact fields of a toolbar or table have a smaller
- * step of their own (`.ui-compact-controls`). */
+/* The shared button is 24 px with 8 px side padding on a fine pointer
+ * (the `button` macro in templates/components.html), so it reads with the
+ * sidebar's rows and the table text rather than with a floating field. A
+ * coarse pointer gets the 40 px touch target below. Pages never size a
+ * button: `button_class` (src/components.rs) discards a caller's padding,
+ * height and text-size utilities. Only the compact fields of a toolbar or
+ * table have a smaller step of their own (`.ui-compact-controls`). */
 @utility ui-button {
   min-height: var(--spacing-button);
   max-width: 100%;
@@ -54,14 +54,16 @@
   min-height: var(--spacing-button);
 }
 
-/* Compact icon, tab, choice, switch and pager controls grow on a touch screen.
- * Growing real boxes (rather than overlapping invisible hit areas) keeps
- * neighbouring actions and table cells independently reachable. The shared
- * button keeps its one 24 px size on every pointer and width. */
+/* Compact buttons, icon, tab, choice, switch, sort heading and pager controls
+ * grow to a 40 px target on a touch screen. Growing real boxes (rather than
+ * overlapping invisible hit areas) keeps neighbouring actions and table cells
+ * independently reachable. A fine pointer keeps the 24 px density. */
 @media (pointer: coarse) {
+  .ui-button,
   .ui-touch-target,
   .ui-icon-button,
   .ui-choice-target,
+  button[data-sort],
   .ui-toggle,
   .ui-tab-scroll,
   [data-tab],
@@ -74,9 +76,11 @@
     min-height: var(--spacing-control);
   }
 
+  .ui-button,
   .ui-icon-button,
   .ui-touch-target,
   .ui-choice-target,
+  button[data-sort],
   .ui-tab-scroll,
   [data-tab],
   [data-pagination] button,
