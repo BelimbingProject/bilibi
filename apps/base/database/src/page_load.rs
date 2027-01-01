@@ -4,8 +4,10 @@
 //! a trip to the database.
 //!
 //! The host marks a load ([`during`]): opening a page, or a live page drawing
-//! itself again. Nothing else is one, so an action, a save, an agent call and a
-//! job always ask the database. The answers live in the load's task, so they
+//! itself again. What a live page draws around an action is a load of its own
+//! ([`redraw`]), begun before or after the action and never around it. Nothing
+//! else is one, so an action, a save, an agent call and a job always ask the
+//! database. The answers live in the load's task, so they
 //! cannot reach another request or outlast this one. Which access questions are
 //! kept, and under what identity, is Tenancy's (`Scope::remembered`); which
 //! saved values, Settings'. This module only says when an answer may be reused.
@@ -98,6 +100,15 @@ fn current() -> Option<Arc<Load>> {
 /// unoptimised build to hold on the worker stack (#965).
 pub fn during<F: Future>(load: bool, work: F) -> impl Future<Output = F::Output> {
     LOAD.scope(load.then(|| Load::new(Arc::default())), Box::pin(work))
+}
+
+/// Runs one drawing of a live page: part of the load it is in, or else a load
+/// of its own that ends with it. For what is drawn before or after a person's
+/// action. Never wrap the action: its checks must ask the database, and an
+/// answer kept before it must not outlive it.
+pub fn redraw<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    let load = current().unwrap_or_else(|| Load::new(Arc::default()));
+    LOAD.scope(Some(load), Box::pin(work))
 }
 
 /// The load a child task continues, with its own connection.

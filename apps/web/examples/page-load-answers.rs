@@ -9,7 +9,9 @@
 //! company page and appearance settings place a contributed panel only for a
 //! reader who qualifies, without logging a decision. Explicit disposable DB
 //! with the walkthrough fixture only; exits non-zero when a check does not
-//! hold.
+//! hold. One person at two desks, seen by an operator, and through two AI
+//! connections or one connection at two permissions shares no answer, and a
+//! redraw after a write begins with none.
 //!
 //! BILIBI_PAGE_LOAD_ANSWERS=disposable cargo run -p bilibi-web --example page-load-answers
 use bilibi_authz::grants::{Direct, Grants};
@@ -18,7 +20,7 @@ use bilibi_module_registry::{
     contributions::{Access, Contribution, Embed, EmbedContext, EMBEDS},
     Layer, Module, Provenance, Service,
 };
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{AccessQuestion, AgentPermission, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, Page, PageFuture, PageRequest, PageService};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -352,6 +354,84 @@ async fn shown(
     )
 }
 
+/// A question every scope answers with its own name.
+#[derive(Eq, Hash, PartialEq)]
+struct Asker;
+impl AccessQuestion for Asker {
+    type Answer = String;
+}
+async fn asker(scope: &Scope, name: &str) -> Result<String, Error> {
+    scope.remembered(Asker, async { Ok(name.to_owned()) }).await
+}
+
+/// Every way one account can ask, in one load: each keeps its own answer.
+async fn askers_apart(
+    app: &bilibi_web::App,
+    db: &mut Db,
+    scopes: &[(&str, Scope)],
+) -> Result<(), Failure> {
+    db.get().await?.batch_execute(
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,4,2) ON CONFLICT DO NOTHING;",
+    ).await?;
+    let mut askers: Vec<(String, Scope)> = scopes
+        .iter()
+        .map(|(name, scope)| ((*name).to_owned(), scope.clone()))
+        .collect();
+    let login = app
+        .user
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE sessions SET company_id=2 WHERE id=$1",
+            &[&bilibi_base::session::session_id(&login.token)],
+        )
+        .await?;
+    let moved = app.security.guard(db, &login.token).await?;
+    let person = &scopes[0].1;
+    let desk = |scope: &Scope| scope.current_company().map(|id| id.get());
+    prove(
+        "the administrator works at two desks",
+        desk(person) == Some(1) && desk(&moved) == Some(2),
+    )?;
+    askers.push(("admin at the second desk".to_owned(), moved));
+    for (connection, permission) in [
+        (1, AgentPermission::Review),
+        (2, AgentPermission::Review),
+        (1, AgentPermission::Full),
+    ] {
+        askers.push((
+            format!(
+                "admin's AI connection {connection} at {}",
+                permission.code()
+            ),
+            person
+                .clone()
+                .for_agent(connection, None, "walkthrough".into(), None)
+                .with_agent_permission(permission),
+        ));
+    }
+    page_load::redraw(async {
+        for (name, scope) in &askers {
+            let own = asker(scope, name).await?;
+            prove(&format!("{name} gets an answer of its own"), own == *name)?;
+        }
+        for (name, scope) in &askers {
+            let kept = asker(scope, "asked again").await?;
+            if kept != *name {
+                return Err(format!("FAIL: {name} was given {kept}").into());
+            }
+        }
+        Ok::<_, Failure>(())
+    })
+    .await
+}
+
 struct Proof<'a> {
     /// The page's own unit of work.
     db: Db,
@@ -447,6 +527,36 @@ impl Proof<'_> {
         .await?;
         self.rule(None).await?;
         Ok(())
+    }
+
+    /// A live save: drawn, written outside any load, drawn again.
+    async fn redraw_asks_again(&mut self) -> Result<(), Failure> {
+        prove(
+            "the drawing before a save asks",
+            page_load::redraw(self.holds()).await?,
+        )?;
+        self.rule(Some(Direct::Deny)).await?;
+        prove("the save asks again", !self.holds().await?)?;
+        prove(
+            "the drawing after it asks again",
+            !page_load::redraw(self.holds()).await?,
+        )?;
+        self.rule(None).await?;
+        page_load::during(true, async {
+            prove("a load asks", self.holds().await?)?;
+            self.rule(Some(Direct::Deny)).await?;
+            prove(
+                "a drawing inside a load is part of it",
+                page_load::redraw(self.holds()).await?,
+            )?;
+            self.db.get_mut().await?;
+            prove(
+                "and forgets with it after a write",
+                !page_load::redraw(self.holds()).await?,
+            )
+        })
+        .await?;
+        self.rule(None).await
     }
 
     async fn logs(&mut self, boundary: &MutationBoundary) -> Result<(), Failure> {
@@ -673,6 +783,7 @@ async fn main() -> Result<(), Failure> {
         .await?;
 
     company_answers(&mut db, &scopes[1].1).await?;
+    askers_apart(&app, &mut db, &scopes).await?;
     let mut proof = Proof {
         db,
         pool: pool.clone(),
@@ -682,6 +793,7 @@ async fn main() -> Result<(), Failure> {
     };
     proof.revoked_while_loading().await?;
     proof.write_asks_again(&boundary).await?;
+    proof.redraw_asks_again().await?;
     proof.logs(&boundary).await?;
     proof.denials(&boundary).await?;
     println!("page load answers: all checks hold");

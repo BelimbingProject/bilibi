@@ -359,7 +359,8 @@ target, so a burst refreshes a panel once per round, not once per change. For
 each wake Web rechecks scope/access, discards stale mount generations, then
 refreshes only the target. A mount, a move, a refresh or a wake asks each access
 question once ([one page load](../apps/base/authz/README.md#one-page-load-asks-once));
-an action asks every time. Broadcast lag causes a guarded
+an action asks every time, and the page, panels and shell drawn after it ask
+once among themselves. Broadcast lag causes a guarded
 refresh rather than treating a lost message as current data. Dropping the mount
 aborts subscription tasks and releases receivers. Modules that own additional
 tasks/resources must release them when their state drops.

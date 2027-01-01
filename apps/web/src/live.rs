@@ -736,10 +736,12 @@ fn permitted<F: std::future::Future>(
     }
 }
 
-/// What a target's owner answered, and whether an event it handled may have
-/// written (`page_write::watched`). A refresh or params change is no event.
+/// What a target's owner answered, whether it `opened` with a person's event
+/// (a refresh or params change is none), and whether that event may have
+/// written (`page_write::watched`).
 struct Updated {
     body: LiveBody,
+    opened: bool,
     wrote: bool,
 }
 
@@ -754,7 +756,11 @@ async fn update_state<S: Side>(
     // A refresh or params change is not an action.
     let LiveInput::Event(payload) = input else {
         let body = dispatch::<S>(db, app, state, scope, token, input).await?;
-        return Ok(Updated { body, wrote: false });
+        return Ok(Updated {
+            body,
+            opened: false,
+            wrote: false,
+        });
     };
     // The refusal recorded below is evidence, not the event's own write.
     let ((answer, refusal), wrote) = page_write::watched(Box::pin(page::watching(
@@ -766,7 +772,11 @@ async fn update_state<S: Side>(
         .and_then(Value::as_str)
         .unwrap_or_default();
     page::record(db, S::scope(scope), state.service, event, &answer, refusal).await;
-    answer.map(|body| Updated { body, wrote })
+    answer.map(|body| Updated {
+        body,
+        opened: true,
+        wrote,
+    })
 }
 
 /// One event the person sent, with an inline field's save retried while
@@ -799,17 +809,16 @@ async fn event_state<S: Side>(
     };
     let mut payload = payload.clone();
     for attempt in 0..=3 {
-        let (body, read) = fact
-            .clone()
-            .during(dispatch::<S>(
-                db,
-                app,
-                state,
-                scope,
-                token,
-                LiveInput::Refresh,
-            ))
-            .await;
+        // Ends before the save, which asks again whether the person may.
+        let (body, read) = page_load::redraw(fact.clone().during(dispatch::<S>(
+            db,
+            app,
+            state,
+            scope,
+            token,
+            LiveInput::Refresh,
+        )))
+        .await;
         let body = body?;
         if read.conflict {
             page::note_conflict();
@@ -1690,121 +1699,10 @@ impl<S: Side> Session<S> {
         reply: PageReply,
     ) -> Result<Vec<Value>> {
         if target == "page" {
-            let opened = matches!(input, LiveInput::Event(_));
             let page = self.page.as_mut().ok_or(Error::Invalid)?;
-            let Updated { mut body, wrote } =
-                update_state::<S>(db, app, page, scope, token, input).await?;
-            if opened && S::records_opens() {
-                crate::recents::remember(app, db, S::scope(scope), &self.path).await;
-            }
-            hold_flash(app, token, &mut body);
-            let moved = body.path.as_deref().is_some_and(|path| path != self.path);
-            // A page may move only among its own routes; any other path is a
-            // module bug, not a navigation.
-            if let Some(path) = body.path.as_deref().filter(|path| *path != self.path) {
-                if self.relocate(db, app, token, path).await?.is_none() {
-                    return Err(Error::Invalid);
-                }
-            }
-            let mut specs = self.page.as_ref().ok_or(Error::Invalid)?.state.panels();
-            if S::records_opens() && body.redirect.is_none() {
-                page_history::complete(app, &self.path, &body, &mut specs)?;
-                record_panels::complete(app, &self.path, &mut body, &mut specs)?;
-            }
-            // A person's event that wrote nothing cannot have changed the
-            // shell or a panel beside the page: it is answered with the page
-            // body, and they follow their own wakes and the timer.
-            let quiet = opened && !wrote && !moved && body.redirect.is_none();
-            let reply = if quiet { PageReply::BodyOnly } else { reply };
-            let can_skip_chrome = self.step_up.is_none() && !moved && body.redirect.is_none();
-            // A person's event that wrote may still have left the shell alone:
-            // page_message compares the shell it would send with the one the
-            // browser holds and patches only the page body when they match.
-            let body_only_if_shell_unchanged = opened
-                && matches!(reply, PageReply::Full)
-                && can_skip_chrome
-                && S::supports_body_only(app, &self.path, self.framed);
-            let untouched = if quiet && self.address.is_none() {
-                self.anchored
-                    .iter()
-                    .filter(|id| anchored(&body.html, id))
-                    .cloned()
-                    .collect()
-            } else {
-                HashSet::new()
-            };
-            if matches!(reply, PageReply::InPlace) && body.redirect.is_none() && !specs.is_empty() {
-                return Ok(vec![self.page_ahead(db, app, scope, body, specs).await?]);
-            }
-            // Canonicalize child namespaces before the combined URL, but send
-            // the parent first so its anchors exist when fragments arrive.
-            let fragments = self
-                .sync_panels(db, app, token, scope, &untouched, specs)
-                .await?;
-            self.anchored = self
-                .panels
-                .keys()
-                .filter(|id| anchored(&body.html, id))
-                .cloned()
-                .collect();
-            // A timer or wake render whose body is what the browser already
-            // holds sends no page and does not render the shell around it:
-            // the shell is drawn on a mount, a navigation and a person's own
-            // event that may have written, and a shell panel follows its own
-            // wakes.
-            let digest = body_digest(&body);
-            let unchanged = self.background
-                && !moved
-                && body.redirect.is_none()
-                && !has_notice(&body.notice)
-                && body.events.is_empty()
-                && self.sent.get("page") == Some(&digest);
-            let mut messages = Vec::new();
-            if !unchanged {
-                match reply {
-                    PageReply::InitialMount(ref client_digest)
-                        if can_skip_chrome
-                            && !has_notice(&body.notice)
-                            && body.events.is_empty()
-                            && client_digest == &bilibi_ui::body_digest(&body.html) =>
-                    {
-                        let (url, panel_params) = self.finalize_page_url(scope, &mut body)?;
-                        messages.push(unchanged_page(url, panel_params, body.rows));
-                        self.sent.insert("page".into(), digest);
-                    }
-                    PageReply::BodyOnly
-                        if can_skip_chrome
-                            && S::supports_body_only(app, &self.path, self.framed) =>
-                    {
-                        let (url, panel_params) = self.finalize_page_url(scope, &mut body)?;
-                        messages.push(json!({
-                            "type": "page",
-                            "target": "app-content",
-                            "body_only": true,
-                            "html": body.html,
-                            "url": url,
-                            "panel_params": panel_params,
-                            "notice": notice_value(&body.notice),
-                            "rows": body.rows,
-                            "redirect": Value::Null,
-                            "events": events(&body.events)
-                        }));
-                        self.sent.insert("page".into(), digest);
-                    }
-                    _ => {
-                        let message = self
-                            .page_message(db, app, scope, body, body_only_if_shell_unchanged)
-                            .await?;
-                        if message["body_only"].is_null() {
-                            self.sent.clear();
-                        }
-                        self.sent.insert("page".into(), digest);
-                        messages.push(message);
-                    }
-                }
-            }
-            messages.extend(fragments);
-            return Ok(messages);
+            let updated = update_state::<S>(db, app, page, scope, token, input).await?;
+            // Begun after the event, so nothing asked before its write answers.
+            return page_load::redraw(self.page_reply(db, app, token, scope, updated, reply)).await;
         }
         let panel = match self.shell.get_mut(target) {
             Some(panel) => panel,
@@ -1825,6 +1723,133 @@ impl<S: Side> Session<S> {
             message["url"] = json!(self.url());
         }
         Ok(vec![message])
+    }
+    /// What the browser gets once the page has answered: the page, its panels
+    /// and, when it may have changed, the shell.
+    async fn page_reply(
+        &mut self,
+        db: &mut Db,
+        app: &App,
+        token: &str,
+        scope: &S::Context,
+        updated: Updated,
+        reply: PageReply,
+    ) -> Result<Vec<Value>> {
+        let Updated {
+            mut body,
+            opened,
+            wrote,
+        } = updated;
+        if opened && S::records_opens() {
+            crate::recents::remember(app, db, S::scope(scope), &self.path).await;
+        }
+        hold_flash(app, token, &mut body);
+        let moved = body.path.as_deref().is_some_and(|path| path != self.path);
+        // A page may move only among its own routes; any other path is a
+        // module bug, not a navigation.
+        if let Some(path) = body.path.as_deref().filter(|path| *path != self.path) {
+            if self.relocate(db, app, token, path).await?.is_none() {
+                return Err(Error::Invalid);
+            }
+        }
+        let mut specs = self.page.as_ref().ok_or(Error::Invalid)?.state.panels();
+        if S::records_opens() && body.redirect.is_none() {
+            page_history::complete(app, &self.path, &body, &mut specs)?;
+            record_panels::complete(app, &self.path, &mut body, &mut specs)?;
+        }
+        // A person's event that wrote nothing cannot have changed the
+        // shell or a panel beside the page: it is answered with the page
+        // body, and they follow their own wakes and the timer.
+        let quiet = opened && !wrote && !moved && body.redirect.is_none();
+        let reply = if quiet { PageReply::BodyOnly } else { reply };
+        let can_skip_chrome = self.step_up.is_none() && !moved && body.redirect.is_none();
+        // A person's event that wrote may still have left the shell alone:
+        // page_message compares the shell it would send with the one the
+        // browser holds and patches only the page body when they match.
+        let body_only_if_shell_unchanged = opened
+            && matches!(reply, PageReply::Full)
+            && can_skip_chrome
+            && S::supports_body_only(app, &self.path, self.framed);
+        let untouched = if quiet && self.address.is_none() {
+            self.anchored
+                .iter()
+                .filter(|id| anchored(&body.html, id))
+                .cloned()
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        if matches!(reply, PageReply::InPlace) && body.redirect.is_none() && !specs.is_empty() {
+            return Ok(vec![self.page_ahead(db, app, scope, body, specs).await?]);
+        }
+        // Canonicalize child namespaces before the combined URL, but send
+        // the parent first so its anchors exist when fragments arrive.
+        let fragments = self
+            .sync_panels(db, app, token, scope, &untouched, specs)
+            .await?;
+        self.anchored = self
+            .panels
+            .keys()
+            .filter(|id| anchored(&body.html, id))
+            .cloned()
+            .collect();
+        // A timer or wake render whose body is what the browser already
+        // holds sends no page and does not render the shell around it:
+        // the shell is drawn on a mount, a navigation and a person's own
+        // event that may have written, and a shell panel follows its own
+        // wakes.
+        let digest = body_digest(&body);
+        let unchanged = self.background
+            && !moved
+            && body.redirect.is_none()
+            && !has_notice(&body.notice)
+            && body.events.is_empty()
+            && self.sent.get("page") == Some(&digest);
+        let mut messages = Vec::new();
+        if !unchanged {
+            match reply {
+                PageReply::InitialMount(ref client_digest)
+                    if can_skip_chrome
+                        && !has_notice(&body.notice)
+                        && body.events.is_empty()
+                        && client_digest == &bilibi_ui::body_digest(&body.html) =>
+                {
+                    let (url, panel_params) = self.finalize_page_url(scope, &mut body)?;
+                    messages.push(unchanged_page(url, panel_params, body.rows));
+                    self.sent.insert("page".into(), digest);
+                }
+                PageReply::BodyOnly
+                    if can_skip_chrome && S::supports_body_only(app, &self.path, self.framed) =>
+                {
+                    let (url, panel_params) = self.finalize_page_url(scope, &mut body)?;
+                    messages.push(json!({
+                        "type": "page",
+                        "target": "app-content",
+                        "body_only": true,
+                        "html": body.html,
+                        "url": url,
+                        "panel_params": panel_params,
+                        "notice": notice_value(&body.notice),
+                        "rows": body.rows,
+                        "redirect": Value::Null,
+                        "events": events(&body.events)
+                    }));
+                    self.sent.insert("page".into(), digest);
+                }
+                _ => {
+                    let message = self
+                        .page_message(db, app, scope, body, body_only_if_shell_unchanged)
+                        .await?;
+                    if message["body_only"].is_null() {
+                        self.sent.clear();
+                    }
+                    self.sent.insert("page".into(), digest);
+                    messages.push(message);
+                }
+            }
+        }
+        messages.extend(fragments);
+        Ok(messages)
     }
     /// The page a link opens, before its panels are drawn: they can take
     /// longer than the page itself, and a loaded document does not wait for
@@ -2851,17 +2876,16 @@ impl<S: Side> Session<S> {
                             json!({"type":"page","target":"app","redirect":redirect}),
                         ]);
                     }
-                    let mut current = self
-                        .update_with_scope(
-                            db,
-                            app,
-                            token,
-                            &scope,
-                            &target,
-                            LiveInput::Refresh,
-                            PageReply::Full,
-                        )
-                        .await?;
+                    let mut current = page_load::redraw(self.update_with_scope(
+                        db,
+                        app,
+                        token,
+                        &scope,
+                        &target,
+                        LiveInput::Refresh,
+                        PageReply::Full,
+                    ))
+                    .await?;
                     if let Some(first) = current.first_mut() {
                         first["notice"] = saved.notice;
                     }
