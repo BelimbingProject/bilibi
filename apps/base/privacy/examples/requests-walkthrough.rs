@@ -2161,6 +2161,28 @@ async fn main() -> Result<()> {
     let filed = privacy
         .verify(&mut client, &admin, filed.id, filed.version, "Letter", &[])
         .await?;
+    let portable_pending = privacy
+        .receive(
+            &mut client,
+            &admin,
+            NewRequest {
+                kind: RequestKind::Portability,
+                person: kim,
+                identifiers: vec![],
+                company: one,
+            },
+        )
+        .await?;
+    let portable_pending = privacy
+        .verify(
+            &mut client,
+            &admin,
+            portable_pending.id,
+            portable_pending.version,
+            "Letter",
+            &[],
+        )
+        .await?;
     show(
         "approve it as a Company 002 employee",
         privacy
@@ -2354,6 +2376,60 @@ async fn main() -> Result<()> {
         &format!("SELECT 'actor='||actor_id||' trace='||trace_id FROM base_audit_mutations WHERE auditable_type='base/privacy.request' AND auditable_id='{}' AND new_values->>'status'='approved'", by_agent.id),
     )
     .await?;
+
+    println!("== requests whose details were erased cannot be approved");
+    let finished = settle(&privacy, &client, &admin, by_agent.id, 120).await?;
+    if finished.status != "completed" {
+        return Err("the erasure did not complete".into());
+    }
+    let engine = app
+        .services
+        .get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+    for pending in [&filed, &portable_pending] {
+        let erased = privacy.request(&**client, &admin, pending.id).await?;
+        if !erased.erased || erased.status != "verified" || !erased.stores.is_empty() {
+            return Err("the pending request was not erased without starting stores".into());
+        }
+        ensure_refused(
+            "approve erased request",
+            privacy
+                .approve(&mut client, &admin, pending.id, pending.version)
+                .await
+                .map(|_| ()),
+            "The request details were erased",
+        )?;
+        ensure_refused(
+            "approve erased request through Workflow",
+            engine
+                .transition(
+                    db,
+                    &admin,
+                    "privacy.request",
+                    pending.id,
+                    "approved",
+                    bilibi_workflow::Request::default(),
+                )
+                .await
+                .map(|_| ()),
+            "The request details were erased",
+        )?;
+        let still = privacy.request(&**client, &admin, pending.id).await?;
+        if still.status != "verified" || !still.stores.is_empty() {
+            return Err("an erased request started after approval was refused".into());
+        }
+        let refused = privacy
+            .refuse(
+                &mut client,
+                &admin,
+                pending.id,
+                still.version,
+                "Details erased",
+            )
+            .await?;
+        if refused.status != "refused" {
+            return Err("the erased request could not be refused".into());
+        }
+    }
 
     withheld_and_held(
         &privacy,

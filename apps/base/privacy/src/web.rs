@@ -1270,7 +1270,7 @@ impl RequestPage {
                             .is_some_and(|r| r.kind == RequestKind::Erasure);
                         self.flash = Some((StatusKind::Success, match (verify, erasure) {
                             (true, true) => "Identity verified. Send the erasure for approval when it is ready.",
-                            (true, false) => "Identity verified. A person with approval rights can now approve it.",
+                            (true, false) => "Identity verified.",
                             _ => "Request refused.",
                         }.into()));
                     }
@@ -1490,6 +1490,7 @@ impl RequestPage {
         let open = matches!(request.status.as_str(), "received" | "verified")
             && !request.approval_awaiting;
         let erasure = request.kind == RequestKind::Erasure;
+        let approval_erased = !erasure && request.status == "verified" && request.erased;
         if open && self.located.is_none() {
             self.located = Some(match pages.privacy.locate(db, scope, self.id).await {
                 Ok(found) => found,
@@ -1610,7 +1611,7 @@ impl RequestPage {
                 ..Button::default()
             })?);
         }
-        if can_approve && request.status == "verified" && !erasure {
+        if can_approve && request.status == "verified" && !erasure && !approval_erased {
             actions.push(&render(Button {
                 variant: ButtonVariant::Primary,
                 event: "request_approve",
@@ -1702,6 +1703,12 @@ impl RequestPage {
         }
         if let Some(reason) = &request.refused_reason {
             status.push(&Html::text(&format!(" {reason}")));
+        } else if approval_erased {
+            status.push(&Html::text(if can_receive {
+                " The request details were erased. Refuse the request."
+            } else {
+                " The request details were erased. Ask someone to refuse the request."
+            }));
         } else if filing_blocked {
             let client = db.get().await?;
             let company = pages
@@ -1812,7 +1819,7 @@ impl RequestPage {
                 value: Html::text(&note),
             });
         }
-        if request.status != "refused" {
+        if request.status != "refused" && !approval_erased {
             items.extend(
                 reach
                     .lines(request.kind)
