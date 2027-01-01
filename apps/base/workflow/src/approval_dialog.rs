@@ -230,8 +230,17 @@ impl Dialog {
         code: Code,
         item: Option<&ApprovalItem>,
     ) -> Result<Html> {
+        let reason_label = format!(
+            "{} ({})",
+            self.reason_label,
+            if self.reason_required(item) {
+                "required"
+            } else {
+                "optional"
+            }
+        );
         let mut body = render(
-            field("reason", self.reason_label, reason)
+            field("reason", &reason_label, reason)
                 .kind(InputKind::Textarea)
                 .attrs(Attrs {
                     required: self.reason_required(item),

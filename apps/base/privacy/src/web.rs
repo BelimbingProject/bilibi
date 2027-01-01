@@ -2033,7 +2033,7 @@ impl RequestPage {
             body: facts,
             ..Card::default()
         })?;
-        let find_again = if open {
+        let find_again = if open && (erasure || !request.erased) {
             render(Button {
                 event: "locate_again",
                 id: "privacy-locate-again",

@@ -228,7 +228,7 @@ impl Erasures {
 impl ApprovalAdapter for Erasures {
     fn approval_warning(&self, _subject: &ApprovalSubject) -> Option<String> {
         Some(
-            "Approving starts the erasure of this person’s data and any linked account. Erasure cannot be undone."
+            "Approving starts erasure of this person’s data and linked accounts. Shared sign-ins may be kept, and records under a legal hold or retention requirement are retained. Erasure cannot be undone."
                 .into(),
         )
     }

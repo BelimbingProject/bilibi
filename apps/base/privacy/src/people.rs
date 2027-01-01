@@ -135,8 +135,8 @@ impl Reach {
         let mut lines = Vec::new();
         if !self.accounts.is_empty() {
             let label = match (erasure, self.accounts.len()) {
-                (true, 1) => "Also erases the linked account",
-                (true, _) => "Also erases the linked accounts",
+                (true, 1) => "Linked account included in erasure",
+                (true, _) => "Linked accounts included in erasure",
                 (false, 1) => "Also exports the linked account",
                 (false, _) => "Also exports the linked accounts",
             };
@@ -145,7 +145,7 @@ impl Reach {
         let (count, names) = &self.merged;
         if *count > 0 {
             let label = if erasure {
-                "Also erases merged contacts"
+                "Merged contacts included in erasure"
             } else {
                 "Also exports merged contacts"
             };
