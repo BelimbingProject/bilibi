@@ -122,7 +122,7 @@ WALKTHROUGHS=(
   'base|artifacts-html-pdf|apps/base/artifacts|html-pdf-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts BILIBI_PDF_DEMO_OUT=@/out BILIBI_PDF_CHROMIUM=@chromium|-'
   'base|artifacts-pdf|apps/base/artifacts|pdf-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts BILIBI_PDF_DEMO_OUT=@/out|fixtures;-'
   'base|artifacts-queued-pdf|apps/base/artifacts|queued-pdf-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts BILIBI_PDF_DEMO_OUT=@/out BILIBI_PDF_CHROMIUM=@chromium BILIBI_PDF_QPDF=@qpdf BILIBI_PDF_DEMO_PORT=@port|-'
-  'base|artifacts-retention|apps/base/artifacts|retention-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts|-;report'
+  'base|artifacts-retention|apps/base/artifacts|artifacts-retention-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts|-;report'
   'base|authz-administration-parity|apps/base/authz_agent|administration-parity|migrate|BILIBI_DISPOSABLE_AUTHZ_PARITY=yes|-'
   'base|authz-role-permissions|apps/base/authz_agent|role-permissions-walkthrough|migrate|BILIBI_DISPOSABLE_ROLE_PERMISSIONS=yes|-'
   'base|audit-actions|apps/base/audit_views|actions-fixture|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
@@ -166,7 +166,7 @@ WALKTHROUGHS=(
   'base|ports-tax-codes|apps/base/ports|tax-codes-walkthrough|migrate||-'
   'base|queue|apps/base/queue|queue-walkthrough|migrate|BILIBI_DISPOSABLE_QUEUE_DEMO=yes|-;inspect'
   'base|queue-execution|apps/base/queue|execution-walkthrough|none|BILIBI_DISPOSABLE_QUEUE_DEMO=yes|prepare;shutdown-log;heartbeat-proof;next-proof;inspect'
-  'base|queue-retention|apps/base/queue|retention-walkthrough|none|BILIBI_DISPOSABLE_QUEUE_DEMO=yes|-'
+  'base|queue-retention|apps/base/queue|queue-retention-walkthrough|none|BILIBI_DISPOSABLE_QUEUE_DEMO=yes|-'
   'base|queue-throughput|apps/base/queue|throughput-walkthrough|none|BILIBI_DISPOSABLE_QUEUE_DEMO=yes|-'
   'base|search-checked-kinds|apps/base/search|checked-kinds-walkthrough|none|BILIBI_CHECKED_SEARCH=disposable|-'
   'base|residents|apps/base/residents|residents-walkthrough|none|BILIBI_DISPOSABLE_RESIDENTS_DEMO=yes|-'
@@ -190,7 +190,7 @@ WALKTHROUGHS=(
   'privacy|privacy-finish-reasons|apps/base/privacy|finish-reasons-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes BILIBI_PRIVACY_DEMO_ROOT=@/privacy BILIBI_PRIVACY_DEMO_CHROMIUM=@chromium|seed;-'
   'privacy|privacy-holds|apps/base/privacy|holds-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes|-;report'
   'privacy|privacy-masking|apps/base/privacy|masking-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes|-'
-  'privacy|privacy-retention|apps/base/privacy|retention-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes|seed;-'
+  'privacy|privacy-retention|apps/base/privacy|privacy-retention-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes|seed;-'
   'privacy|privacy-sweep-reads|apps/base/privacy|sweep-reads-proof|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes|seed;-'
   'privacy|privacy-swept-files|apps/base/privacy|swept-files-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes BILIBI_PRIVACY_DEMO_ROOT=@/privacy|seed;-'
   'privacy|privacy-portal|apps/base/privacy|portal-privacy-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes|seed;-'
@@ -722,7 +722,7 @@ for folder in "${example_folders[@]}"; do
   packages+=(-p "$(package_of "$folder")")
 done
 
-# An example name two of those packages have (retention-walkthrough) would be
+# Two examples with the same Cargo target name would be
 # built into one file, so each is built alone and kept under its package's name.
 ambiguous() {
   local folder count=0

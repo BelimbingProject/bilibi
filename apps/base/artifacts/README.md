@@ -386,7 +386,7 @@ refusals, a cancelled render job reaching `pdf_ended` and failing its request, t
 the owner's store holds it).
 
 No unit tests. `examples/artifacts-walkthrough.rs` (A1) and
-`examples/retention-walkthrough.rs` (A2) are explicit disposable-DB walkthroughs
+`examples/artifacts-retention-walkthrough.rs` (A2) are explicit disposable-DB walkthroughs
 of real facade calls, raw-SQL guard attempts and injected DB/filesystem outages,
 with output for manual inspection. They run no assertions and use no test harness.
 
@@ -420,6 +420,6 @@ about 14 seconds for a short retain-until to pass. `report` prints the durable
 ledger and retention events from a fresh process:
 
 ```sh
-cargo run -p bilibi-artifacts --example retention-walkthrough
-cargo run -p bilibi-artifacts --example retention-walkthrough -- report
+cargo run -p bilibi-artifacts --example artifacts-retention-walkthrough
+cargo run -p bilibi-artifacts --example artifacts-retention-walkthrough -- report
 ```

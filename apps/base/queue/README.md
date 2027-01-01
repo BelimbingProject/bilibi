@@ -169,7 +169,7 @@ caller-supplied audit attribution cannot create execution authority.
 System Info's Queue line (`health_status`) counts waiting, retryable, discarded and unrecorded jobs from partial indexes (`base_queue_claim`, `base_queue_jobs_discarded`, `base_queue_jobs_ending_failed`), so it never reads the finished jobs. With retention on, the discarded count covers the retention period.
 
 ```sh
-BILIBI_DISPOSABLE_QUEUE_DEMO=yes cargo run -p bilibi-queue --example retention-walkthrough
+BILIBI_DISPOSABLE_QUEUE_DEMO=yes cargo run -p bilibi-queue --example queue-retention-walkthrough
 ```
 
 On a fresh disposable database it migrates, then prints the setting's default, that 0 keeps every job, the refusal of a number of days out of range, the status line equal to a full count, which of ten seeded jobs a 30-day pass deletes and keeps, a 25,000-job pass over several batches, and the indexes.
