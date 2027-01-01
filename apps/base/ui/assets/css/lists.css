@@ -99,6 +99,11 @@
     white-space: normal;
   }
 
+  /* Categorical bands are inset on the left; leave room for the mark. */
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr > td:is([data-phone-role="name"], [data-phone-role="status"], [data-phone-role="field"])[data-band][data-scale="categorical"] {
+    padding-left: 0.5rem;
+  }
+
   /* A nowrap badge or value used to widen the card and open a blank stretch
    * under the name. On a card the text wraps inside the line it was given. */
   .flex-table:not([data-phone-table]) [data-viewport] td:is([data-phone-role="name"], [data-phone-role="status"], [data-phone-role="field"]) :is([data-badge], .whitespace-nowrap, .truncate) {
