@@ -48,8 +48,9 @@
 <div id="app-workspace" class="relative flex min-h-0 flex-1 overflow-hidden">
 <div id="app-sidebar-backdrop" class="app-sidebar-backdrop absolute inset-0 z-30 bg-ink/35 opacity-0 lg:hidden" aria-hidden="true"></div>
 <aside id="app-sidebar" class="app-sidebar app-nav-menu absolute inset-y-0 left-0 z-40 flex w-56 shrink-0 flex-col border-r border-line bg-surface-sidebar lg:static lg:inset-auto lg:top-auto lg:bottom-auto lg:z-auto lg:w-60" tabindex="-1" role="navigation" aria-label="Main navigation">
-<div id="app-sidebar-brand" class="flex shrink-0 items-center border-b border-line px-1 py-0.5">
+<div id="app-sidebar-brand" class="flex shrink-0 items-center justify-between gap-1 border-b border-line px-2 py-0.5 lg:px-1">
 {% call ui::wordmark(href=context.home, brand=context.brand, id="app-brand", label="dashboard") %}{% endcall %}
+<button type="button" id="app-sidebar-pin-toggle" data-nav-pin-toggle aria-pressed="false" hidden class="app-nav-pin-toggle inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 text-xs text-ink-muted transition hover:bg-surface-sunken hover:text-ink aria-pressed:bg-brand-surface aria-pressed:text-brand-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong">{% call ui::icon(name="pin", class="size-3.5 shrink-0") %}{% endcall %}<span>Pin pages</span></button>
 </div>
 <nav id="app-nav" aria-label="Main navigation" class="app-nav-menu flex-1 overflow-y-auto px-1 py-1">{% if context.navigation.is_empty() %}<p id="app-nav-empty" class="app-nav-empty px-2 py-3 text-xs leading-snug text-ink-subtle">You have no pages yet. Ask your administrator for access.</p>{% else %}{{ context.navigation|safe }}{% endif %}</nav>
 <div id="app-user" class="relative border-t border-line px-1 py-0.5" data-account-menu>

@@ -139,6 +139,14 @@
   line-height: inherit;
 }
 
+@media (max-width: 1023px) {
+  .app-nav-menu .app-nav-item,
+  .app-nav-menu .app-nav-parent-link,
+  .app-nav-menu .app-nav-container {
+    min-height: 1.5rem;
+  }
+}
+
 @media (pointer: coarse) {
   .ui-menu-item,
   .app-nav-menu .app-nav-item,
@@ -152,13 +160,6 @@
 .app-nav-menu .app-nav-toggle {
   width: 1rem;
   height: 1rem;
-}
-
-@media (pointer: coarse) {
-  .app-nav-menu .app-nav-toggle {
-    width: var(--spacing-control);
-    height: var(--spacing-control);
-  }
 }
 
 /* The pin and tile buttons sit in every sidebar row. Their 24px box set the
@@ -186,16 +187,105 @@
   }
 }
 
-/* Below `lg` the pin sits in the row, and on a coarse pointer the pin and
- * the tile do too. A long page name wraps beside those buttons instead of
- * ending in an ellipsis, and the row grows. From `lg` on a fine pointer the
- * buttons stay out of the flow until hover, and the row stays one line. */
-@media (max-width: 1023px), (pointer: coarse), (hover: none) {
+/* Below `lg`, and on touch / non-hover devices:
+ * - Align containers, routable groups (such as Companies) and leaf pages to
+ *   the same left edge at each depth, with a subtle vertical guide on nested
+ *   levels and every expand/collapse chevron in one trailing column, so a
+ *   40 px touch toggle never pushes a routable group past its siblings or
+ *   children.
+ * - Hide unpinned row pin buttons until Pin pages (`#app-sidebar-pin-toggle`)
+ *   is active, while keeping already-pinned rows marked.
+ * - Wrap long page names beside the row buttons instead of truncating.
+ * From `lg` on a fine pointer, desktop layout stays unchanged. */
+.app-nav-pin-toggle {
+  display: none;
+}
+
+@media (max-width: 1023px), (pointer: coarse) {
+  .app-nav-pin-toggle:not([hidden]) {
+    display: inline-flex;
+  }
+
+  #app-sidebar:not([data-nav-pin-mode="true"]) .app-nav-pin:not([data-pinned="true"]) {
+    display: none;
+  }
+
+  #app-sidebar[data-nav-pin-mode="true"] .app-nav-pin[data-pinned="true"] {
+    background-color: var(--color-brand-surface);
+  }
+
+  .app-nav-menu .app-nav-indent {
+    display: none;
+  }
+
+  .app-nav-menu .app-nav-parent {
+    padding-inline: 0;
+  }
+
+  .app-nav-menu .app-nav-item,
+  .app-nav-menu .app-nav-parent-link {
+    padding-inline: 0.5rem;
+  }
+
+  .app-nav-menu .app-nav-container {
+    padding-inline-start: 0.5rem;
+    padding-inline-end: 0;
+  }
+
   .app-nav-menu .app-nav-label {
+    padding-block: 0.25rem;
     overflow: visible;
     text-overflow: clip;
     white-space: normal;
     overflow-wrap: break-word;
+  }
+
+  .app-nav-menu .app-nav-caret {
+    margin-inline-end: 0;
+  }
+
+  .app-nav-menu .app-nav-container > .app-nav-caret {
+    order: 1;
+    margin-inline-start: auto;
+    display: grid;
+    place-items: center;
+    align-self: stretch;
+    width: 1.5rem;
+  }
+
+  .app-nav-menu .app-nav-toggle {
+    order: 2;
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+
+  .app-nav-menu .app-nav-parent > .app-nav-tile,
+  .app-nav-menu .app-nav-item-row > .app-nav-tile,
+  .app-nav-menu .app-nav-parent > .app-nav-pin,
+  .app-nav-menu .app-nav-item-row > .app-nav-pin {
+    order: 1;
+  }
+
+  .app-nav-menu .app-nav-children {
+    margin-inline-start: 0.5rem;
+    padding-inline-start: 0.25rem;
+    border-inline-start: 1px solid var(--color-line);
+  }
+}
+
+@media (pointer: coarse) {
+  .app-nav-menu .app-nav-toggle {
+    width: var(--spacing-control);
+    height: var(--spacing-control);
+  }
+
+  .app-nav-menu .app-nav-container > .app-nav-caret {
+    width: var(--spacing-control);
+  }
+
+  .app-nav-pin-toggle {
+    min-height: var(--spacing-control);
+    min-width: var(--spacing-control);
   }
 }
 
