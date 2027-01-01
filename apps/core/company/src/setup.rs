@@ -37,9 +37,27 @@ pub(crate) async fn own_companies(
 pub async fn tenant_own(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
     let ask = async {
         let staffed = crate::work_access::staffed(client, scope).await?;
-        own_ids(client, scope.tenant(), staffed).await
+        own_ids_scoped(client, scope, staffed).await
     };
     scope.remembered(crate::answers::Own, ask).await
+}
+
+/// Reuse only the same hierarchy question: retained desks and desks of live
+/// staff can differ, so the supplied set is part of the question.
+pub(crate) async fn own_ids_scoped(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    staffed: Vec<bilibi_party_ids::OrganisationId>,
+) -> Result<Vec<i64>> {
+    let mut ids: Vec<_> = staffed.iter().map(|id| id.get()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    scope
+        .remembered(
+            crate::answers::OwnIds { staffed: ids },
+            own_ids(client, scope.tenant(), staffed),
+        )
+        .await
 }
 
 /// The primary hierarchy plus the explicit desks proved by Core User.

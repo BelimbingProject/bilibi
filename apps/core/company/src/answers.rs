@@ -9,6 +9,14 @@ pub(crate) struct Workplaces;
 impl AccessQuestion for Workplaces {
     type Answer = Vec<i64>;
 }
+/// Hierarchy and the supplied staffed companies, used in two access proofs.
+#[derive(Eq, Hash, PartialEq)]
+pub(crate) struct OwnIds {
+    pub(crate) staffed: Vec<i64>,
+}
+impl AccessQuestion for OwnIds {
+    type Answer = Vec<i64>;
+}
 /// The tenant's own companies ([`crate::setup::tenant_own`]).
 #[derive(Eq, Hash, PartialEq)]
 pub(crate) struct Own;
