@@ -133,6 +133,42 @@ fn cell_has_actions(column: &FlexColumn, slot: &Html) -> bool {
     has_action_control(html) || (is_actions_name(column) && has_action_link(html))
 }
 
+fn card_text_blank(value: &str) -> bool {
+    let spaced = value.replace('\u{00a0}', " ");
+    let trimmed = spaced.trim();
+    trimmed.is_empty() || matches!(trimmed, "—" | "–" | "-" | "−")
+}
+
+fn visible_card_text(html: &str) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => text.push(ch),
+            _ => {}
+        }
+    }
+    text
+}
+
+/// A slot that only shows a dash or nothing. Controls stay on the card.
+fn card_slot_blank(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    if lower.contains("<button")
+        || lower.contains("<input")
+        || lower.contains("<select")
+        || lower.contains("<textarea")
+        || lower.contains("<a ")
+        || lower.contains("<a>")
+        || lower.contains("data-hook=")
+    {
+        return false;
+    }
+    card_text_blank(&visible_card_text(html))
+}
+
 fn has_visible_text(html: &str) -> bool {
     let mut in_tag = false;
     for byte in html.bytes() {
@@ -532,6 +568,19 @@ impl<'a> FlexTable<'a> {
             parts.push_str(" opens");
         }
         Some(parts)
+    }
+
+    /// Whether a phone-card field has nothing to read, so the card omits that
+    /// line. An empty value renders as a dash in the table; on a card that
+    /// dash is a blank row and the gap under the name changes from card to
+    /// card. A field that holds a control stays, even when the value is empty.
+    pub fn phone_field_blank(&self, column: &FlexColumn, row: &FlexRow) -> bool {
+        if let Some(slot) = row.slots.get(&column.id) {
+            return card_slot_blank(slot.as_str());
+        }
+        row.cells
+            .get(&column.id)
+            .is_none_or(|cell| card_text_blank(&cell.text))
     }
 
     /// What a cell's own markup asks of the phone layout: `link` when a phone

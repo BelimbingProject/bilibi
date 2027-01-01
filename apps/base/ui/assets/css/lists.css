@@ -49,29 +49,19 @@
     flex-direction: column;
   }
 
+  /* A wrapping row, not a two-column grid. The auto column of that grid grew
+   * with a nowrap status and the name column (minmax(0, 1fr)) shrank to
+   * nothing. The name keeps twelve rem and wraps; a status that does not fit
+   * beside it moves to the next line. */
   .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="card"] {
     position: relative;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     column-gap: 0.5rem;
     row-gap: 0.125rem;
-    align-items: center;
     min-height: 2.75rem;
     padding: 0.5rem 0.75rem;
-  }
-
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="card"][data-phone-row~="select"] {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-  }
-
-  /* Compact icon-only row actions (1–2 icon buttons, no named or text buttons) sit
-   * beside the card's status on row 1 instead of wasting an empty bottom row. */
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="status"][data-phone-row~="inline"] {
-    grid-template-columns: minmax(0, 1fr) auto auto;
-  }
-
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="select"][data-phone-row~="status"][data-phone-row~="inline"] {
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
   }
 
   .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr:not([data-phone-row]) {
@@ -83,16 +73,18 @@
     height: auto;
     width: auto;
     min-width: 0;
+    max-width: 100%;
     padding: 0;
     white-space: normal;
   }
 
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="name"] {
     display: block;
-    grid-column: 1;
-    grid-row: 1;
-    overflow: hidden;
-    overflow-wrap: break-word;
+    order: 1;
+    flex: 1 1 12rem;
+    min-width: min(100%, 12rem);
+    max-width: 100%;
+    overflow-wrap: anywhere;
     font-weight: 500;
     color: var(--color-ink-strong);
   }
@@ -101,57 +93,59 @@
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
-    overflow-wrap: break-word;
-  }
-
-  .flex-table:not([data-phone-table]) [data-viewport] tr[data-phone-row~="select"] td[data-phone-role="name"] {
-    grid-column: 2;
+    overflow-wrap: anywhere;
   }
 
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"] {
     display: flex;
-    grid-column: -2;
-    grid-row: 1;
-    justify-content: flex-end;
+    order: 2;
+    flex: 0 0 auto;
+    max-width: 100%;
+    justify-content: flex-start;
     align-items: center;
+    white-space: normal;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] tr[data-phone-row~="inline"] td[data-phone-role="status"] {
-    grid-column: -3;
+  /* A nowrap badge or value used to widen the card and open a blank stretch
+   * under the name. On a card the text wraps inside the line it was given. */
+  .flex-table:not([data-phone-table]) [data-viewport] td:is([data-phone-role="name"], [data-phone-role="status"], [data-phone-role="field"]) :is([data-badge], .whitespace-nowrap, .truncate) {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    max-width: 100%;
   }
 
-  /* Keep connection status toggles aligned in the right header column while
-   * secondary metadata (such as "Working in …") flows
-   * calmly onto its own full-width subtitle row beneath the card header. */
+  /* Keep connection status toggles on the name line while secondary
+   * metadata (such as "Working in …") flows onto a full-width line beneath. */
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"][data-phone-slot~="parts"],
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"] > .ui-connection-status {
     display: contents;
   }
 
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"] .ui-connection-toggle {
-    grid-column: -2;
-    grid-row: 1;
-    justify-self: end;
+    order: 2;
+    flex: 0 0 auto;
+    max-width: 100%;
     position: relative;
     z-index: 1;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] tr[data-phone-row~="inline"] td[data-phone-role="status"] .ui-connection-toggle {
-    grid-column: -3;
-  }
-
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"] .ui-connection-meta {
-    grid-column: 1 / -1;
-    grid-row: 2;
+    order: 3;
+    flex: 1 0 100%;
+    max-width: 100%;
     position: relative;
     z-index: 1;
   }
 
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="field"] {
     display: flex;
-    grid-column: 1 / -1;
+    order: 4;
+    flex: 1 0 100%;
     gap: 0.375rem;
     min-width: 0;
+    max-width: 100%;
     align-items: baseline;
     text-align: left;
     overflow-wrap: anywhere;
@@ -160,7 +154,8 @@
     color: var(--color-ink);
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="field"]:empty {
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="field"]:empty,
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="field"][data-phone-blank] {
     display: none;
   }
 
@@ -192,8 +187,8 @@
 
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="select"] {
     display: flex;
-    grid-column: 1;
-    grid-row: 1;
+    order: 0;
+    flex: 0 0 auto;
     position: relative;
     z-index: 1;
   }
@@ -203,7 +198,9 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem;
-    grid-column: 1 / -1;
+    order: 5;
+    flex: 1 0 100%;
+    max-width: 100%;
     position: relative;
     z-index: 1;
     justify-content: flex-end;
@@ -227,9 +224,12 @@
     width: 100%;
   }
 
+  /* Compact icon-only row actions (1–2 icon buttons, no named or text
+   * buttons) sit on the name line, after the status, instead of an empty
+   * bottom row. */
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"][data-phone-actions="inline"] {
-    grid-column: -2;
-    grid-row: 1;
+    order: 2;
+    flex: 0 0 auto;
     align-self: center;
     padding-top: 0;
   }
