@@ -52,9 +52,11 @@ async fn is_workplace(
 }
 
 async fn workplaces(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
-    scope
-        .remembered(answers::Workplaces, workplaces_in(client, scope.tenant()))
-        .await
+    let ask = async {
+        let staffed = crate::work_access::staffed_for_work(client, scope.tenant(), None).await?;
+        crate::setup::own_ids_scoped(client, scope, staffed).await
+    };
+    scope.remembered(answers::Workplaces, ask).await
 }
 
 /// Companies a current customer, vendor or prospect relationship points at.

@@ -124,8 +124,83 @@ async fn verdicts(db: &Db, scope: &Scope) -> Result<Vec<String>, Failure> {
             .map(|(table, fields)| (table, sorted(fields)))
             .collect::<Vec<_>>()
     });
+    let own = bilibi_company::tenant_own(client, scope).await?;
+    let operating = bilibi_company::operating_companies(client, scope).await?;
+    let operating: Vec<_> = operating.iter().map(|one| one.id.get()).collect();
     found.push(format!("works in {companies:?}, withheld {restricted:?}"));
+    found.push(format!("own {own:?}, operating {operating:?}"));
     Ok(found)
+}
+
+/// A retained desk protects a company record, but a deleted account cannot
+/// make a trading partner an operating workplace. Ask both in either order,
+/// then add a live desk inside the load and check its transaction and aftermath.
+async fn company_answers(db: &mut Db, scope: &Scope) -> Result<(), Failure> {
+    db.get().await?.batch_execute(
+        "UPDATE users SET deleted_at=now() WHERE tenant_id=1 AND id=7; \
+         INSERT INTO company_relationships(tenant_id,source_organisation_id,target_organisation_id,role_id) \
+         SELECT 1,1,2,id FROM company_relationship_roles WHERE tenant_id=1 AND code='customer'",
+    ).await?;
+    for own_first in [true, false] {
+        page_load::during(true, async {
+            let client = &**db.get().await?;
+            let (own, operated) = if own_first {
+                let own = bilibi_company::tenant_own(client, scope).await?;
+                (
+                    own,
+                    bilibi_company::operating_companies(client, scope).await?,
+                )
+            } else {
+                let operated = bilibi_company::operating_companies(client, scope).await?;
+                (bilibi_company::tenant_own(client, scope).await?, operated)
+            };
+            prove(
+                "retained and live desks stay distinct",
+                own.contains(&2) && !operated.iter().any(|one| one.id.get() == 2),
+            )
+        })
+        .await?;
+    }
+    page_load::during(true, async {
+        let client = &**db.get().await?;
+        let before = bilibi_company::operating_companies(client, scope).await?;
+        prove(
+            "partner is not an operating workplace before a write",
+            !before.iter().any(|one| one.id.get() == 2),
+        )?;
+        let tx = db.get_mut().await?.transaction().await?;
+        tx.execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,2,2)",
+            &[],
+        )
+        .await?;
+        let during = bilibi_company::operating_companies(&*tx, scope).await?;
+        prove(
+            "the write sees its newly staffed workplace",
+            during.iter().any(|one| one.id.get() == 2),
+        )?;
+        tx.commit().await?;
+        let after = bilibi_company::operating_companies(&**db.get().await?, scope).await?;
+        prove(
+            "the load forgets its answer after the write",
+            after.iter().any(|one| one.id.get() == 2),
+        )
+    })
+    .await?;
+    let next = page_load::during(true, async {
+        bilibi_company::operating_companies(&**db.get().await?, scope).await
+    })
+    .await?;
+    prove(
+        "the next load sees the committed desk",
+        next.iter().any(|one| one.id.get() == 2),
+    )?;
+    db.get().await?.batch_execute(
+        "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=2 AND company_id=2; \
+         DELETE FROM company_relationships WHERE tenant_id=1 AND source_organisation_id=1 AND target_organisation_id=2; \
+         UPDATE users SET deleted_at=NULL WHERE tenant_id=1 AND id=7",
+    ).await?;
+    Ok(())
 }
 
 fn proven(error: Option<Error>) -> Result<bool, Error> {
@@ -597,6 +672,7 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
 
+    company_answers(&mut db, &scopes[1].1).await?;
     let mut proof = Proof {
         db,
         pool: pool.clone(),
