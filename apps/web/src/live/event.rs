@@ -26,6 +26,10 @@ pub(super) enum Event {
         /// initial mount, allowing the server to skip re-rendering the shell.
         #[serde(default)]
         body_digest: Option<String>,
+        /// Short digest of the shell the browser holds on initial mount, so a
+        /// write that leaves the shell unchanged patches only the page body.
+        #[serde(default)]
+        shell_digest: Option<String>,
         /// The browser page instance, unchanged across its reconnects, so a
         /// remount can resume the state the last socket left.
         #[serde(default)]

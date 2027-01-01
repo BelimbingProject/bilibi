@@ -19,8 +19,9 @@
 //!   anchor (`live_panel_anchor`) is not sent again;
 //! - a panel whose permission is withdrawn while mounted becomes an empty
 //!   anchor on the next page action, which still opens its confirmation;
-//! - a page action that takes a connection to write is answered with the shell
-//!   and every permitted panel;
+//! - a page action that takes a connection to write, while the shell stays
+//!   the same, is answered with the page body only and still refreshes every
+//!   permitted panel;
 //! - a background refresh sends nothing more for a refused panel.
 //!
 //! Each line says what was sent and what came back; a line starting `FAIL`
@@ -452,8 +453,8 @@ async fn main() -> Result<()> {
     .await?;
     let saw = summary(&reply);
     run.expect(
-        "the page comes with the shell and the permitted panel",
-        answered(&reply, 8) && has(&saw, "page") && !body_only(&reply) && has(&saw, SHOWN),
+        "the unchanged shell stays and the permitted panel is refreshed",
+        answered(&reply, 8) && has(&saw, "page") && body_only(&reply) && has(&saw, SHOWN),
         saw.join(", "),
     );
 

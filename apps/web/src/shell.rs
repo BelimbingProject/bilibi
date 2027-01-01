@@ -96,6 +96,9 @@ pub struct Rendered {
     pub theme: &'static str,
     /// The brand the chrome was drawn under, for the document around it.
     pub brand: bilibi_ui::Brand,
+    /// Digest of the shell around the body, used to tell a write that left
+    /// the shell alone from one that changed it.
+    pub shell_digest: String,
 }
 
 /// Whether the rendered shell connects a live socket, and the body digest
@@ -192,10 +195,56 @@ pub async fn render(
             html: body.to_owned(),
             theme,
             brand,
+            shell_digest: shell_digest(body, body),
         });
     };
     let html = html.map_err(|_| Error::Internal)?;
-    Ok(Rendered { html, theme, brand })
+    let digest = shell_digest(&html, body);
+    let html = stamp_shell_digest(html, &digest);
+    Ok(Rendered {
+        html,
+        theme,
+        brand,
+        shell_digest: digest,
+    })
+}
+
+/// A short digest of the shell around a page: the rendered document without
+/// the page body or the HTTP-only body digest, so a live reply can compare the
+/// shell it would send with the one the browser holds.
+pub(crate) fn shell_digest(html: &str, body: &str) -> String {
+    let without_body = if body.is_empty() {
+        html.to_owned()
+    } else {
+        html.replacen(body, "", 1)
+    };
+    bilibi_ui::body_digest(&strip_body_digest(&without_body))
+}
+
+fn strip_body_digest(html: &str) -> String {
+    let needle = " data-body-digest=\"";
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(needle) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + needle.len()..];
+        match after.find('"') {
+            Some(end) => rest = &after[end + 1..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Stamps the digest on the live root so the browser's first mount can tell
+/// the socket which shell it already holds.
+fn stamp_shell_digest(mut html: String, digest: &str) -> String {
+    const ROOT: &str = "<div id=\"app\"";
+    if let Some(at) = html.find(ROOT) {
+        html.insert_str(at + ROOT.len(), &format!(" data-shell-digest=\"{digest}\""));
+    }
+    html
 }
 
 /// The account's theme and time display: its own saved choices over the
