@@ -292,8 +292,7 @@ function measurePage() {
       if (el.matches('.ui-button, .ui-icon-button, .ui-touch-target, .ui-choice-target')) return [24, 24];
       return null;
     }
-    if (el.matches('.ui-button') && !el.matches('.ui-icon-button, .ui-touch-target')) return [24, 24];
-    if (el.matches('.ui-icon-button, .ui-touch-target, .ui-choice-target, .ui-tab-scroll, [data-tab], [data-pagination] button')) return [40, 40];
+    if (el.matches('.ui-button, .ui-icon-button, .ui-touch-target, .ui-choice-target, .ui-tab-scroll, [data-tab], [data-pagination] button')) return [40, 40];
     if (el.matches('[data-pagination] select, .ui-field')) return [24, 40];
     if (el.matches('label') && el.querySelector('input[type="checkbox"], input[type="radio"]')) return [24, 40];
     if (el.matches('.ui-menu-item')) return [24, 40];

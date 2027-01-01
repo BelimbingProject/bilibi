@@ -468,3 +468,28 @@
     transition-timing-function: ease-out;
   }
 }
+
+/* Below `sm`, the shell scrolls with the page instead of pinning the top bar
+ * and status bar around a fixed viewport: both bars scroll out of the way so
+ * they never cover the content. The drawer and its backdrop stay fixed to the
+ * viewport. From `sm` up the shell keeps its fixed height and inner scroll. */
+@media (max-width: 639px) {
+  #app-shell {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  #app-workspace {
+    overflow: visible;
+  }
+
+  #app-content {
+    overflow: visible;
+  }
+
+  #app-sidebar,
+  #app-sidebar-backdrop {
+    position: fixed;
+  }
+}

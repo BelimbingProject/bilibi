@@ -41,7 +41,7 @@ Leave out `--email` for a page that needs no sign-in, such as `/login`. The pass
 | card-tap | Below 640px, a phone card with a related-record pill opens the wrong record: a card with its own record link must open it from its padding, that link and its other cells, and only the pill and its cell open the related record; a card whose one link is the pill opens the pill. |
 | card-gap | A card in a page grid adds a top margin to the row gap. Cards that reserve room for a table notch are exempt. |
 | cut-off | A stat value overflows its tile. For other text, the check warns when clipping hides words without a tooltip or accessible name. It skips deliberate ellipses in the sidebar, chips, tables, comboboxes and elements with `truncate`. |
-| touch | A fine-pointer shared control or phone text button is under 24px; on a coarse pointer, an icon button, tab, field, choice label, menu row or pager is under 40px; on a coarse pointer or below 640px, a row link or named header icon is under 44px. Text buttons stay 24px on a phone. |
+| touch | A fine-pointer shared control or phone text button is under 24px; on a coarse pointer, a button, icon button, sort heading, tab, field, choice label, menu row or pager is under 40px; on a coarse pointer or below 640px, a row link or named header icon is under 44px. |
 | unnamed | An icon-only button or link has no accessible name and no tooltip. |
 
 ## Walkthroughs in CI
