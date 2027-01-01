@@ -158,7 +158,7 @@ impl PageVariant {
 /// themselves; it is public for the one member that is structurally not a
 /// link, a disclosure button such as the record-history trigger. Do not use it
 /// to style a control that changes data: that control is a button.
-pub const DEMOTED_ACTION_CLASS: &str = "inline-flex items-center gap-1 whitespace-nowrap text-sm text-link transition-colors hover:text-ink focus-visible:outline-none focus-visible:rounded-sm focus-visible:ring-1 focus-visible:ring-brand-strong/40";
+pub const DEMOTED_ACTION_CLASS: &str = "ui-touch-target inline-flex items-center gap-1 whitespace-nowrap text-sm text-link transition-colors hover:text-ink focus-visible:outline-none focus-visible:rounded-sm focus-visible:ring-1 focus-visible:ring-brand-strong/40";
 
 /// The default `count` of `section_heading`: no badge.
 pub const NO_COUNT: Option<usize> = None;

@@ -53,7 +53,7 @@
         }
         if (!button) return
         if (button.id === `${id}-filters-open`) {
-          if (!sheet.open) sheet.showModal()
+          if (!WIDE.matches && !sheet.open) sheet.showModal()
         } else if (button.id === `${id}-filters-close` || button.id === `${id}-filters-done`) {
           sheet.close()
         } else if (button.id.startsWith(`${id}-chip-`) && button.id.endsWith("-remove")) {

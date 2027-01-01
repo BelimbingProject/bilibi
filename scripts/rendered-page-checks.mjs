@@ -289,7 +289,7 @@ function measurePage() {
     const rowLink = el.matches('.flex-table [data-viewport] > table > tbody > tr > td :is(a[href]:not(.ui-button), [data-record-select])');
     if ((coarse || narrow) && (headerIcon || rowLink)) return [44, 44];
     if (!coarse) {
-      if (el.matches('.ui-button, .ui-icon-button, .ui-touch-target, .ui-choice-target')) return [24, 24];
+      if (el.matches('.ui-button, .ui-icon-button, .ui-choice-target, .ui-touch-target:not(a)')) return [24, 24];
       return null;
     }
     if (el.matches('.ui-button, .ui-icon-button, .ui-touch-target, .ui-choice-target, .ui-tab-scroll, [data-tab], [data-pagination] button')) return [40, 40];

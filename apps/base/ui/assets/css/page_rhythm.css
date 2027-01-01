@@ -13,6 +13,10 @@
 /* A tab strip that scrolls (a phone, a narrow tile) keeps its thin bar quiet
  * in both themes: the browser's own bar is light even in the dark theme. */
 [data-tab-scroller] { scrollbar-color: var(--color-ink-subtle) transparent; }
+@media (max-width: 639px), (pointer: coarse) {
+  [data-tab-scroller] { scrollbar-width: none; }
+  [data-tab-scroller]::-webkit-scrollbar { display: none; }
+}
 
 /* The notch of an unframed table sits its own height (`h-3.5`, 14 px) above
  * the table, out of flow. Reserving 28 px (`--spacing(7)`) clears the 14 px

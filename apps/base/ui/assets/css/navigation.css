@@ -493,3 +493,19 @@
     position: fixed;
   }
 }
+
+@media (pointer: coarse) {
+  #app-statusbar {
+    padding-bottom: calc(0.25rem + env(safe-area-inset-bottom));
+  }
+
+  #app-sidebar-brand .ui-wordmark {
+    min-height: var(--spacing-control);
+  }
+
+  .ui-skip-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--spacing-control);
+  }
+}

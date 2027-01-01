@@ -56,6 +56,11 @@
 #app-content:has(#workspace) {
   padding: 0.125rem;
 }
+@media (max-width: 639px) {
+  #app-content:has(#workspace) {
+    padding: 0.75rem;
+  }
+}
 #app-sidebar-drag {
   margin-inline: -0.25rem;
 }
