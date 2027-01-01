@@ -338,7 +338,7 @@ impl live::Side for Portal {
         html: &str,
     ) -> Result<live::Chrome> {
         let (site, logo) = site_brand(db, app, context).await?;
-        let html = layout(
+        let layout_html = layout(
             db,
             app,
             context,
@@ -349,7 +349,11 @@ impl live::Side for Portal {
             html,
         )
         .await?;
-        Ok(live::Chrome { html, brand: None })
+        Ok(live::Chrome {
+            shell_digest: Some(crate::shell::shell_digest(&layout_html, html)),
+            html: layout_html,
+            brand: None,
+        })
     }
     async fn prompt(app: &App, context: &PortalScope, back: &str) -> Option<String> {
         app.step_up

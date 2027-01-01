@@ -196,8 +196,11 @@
         resumeSeq = 1;
         // A return from a planned stop asks for the shell again, so the
         // version it shows is the new one even when the page body is unchanged.
-        const digest = full ? null : document.getElementById('app')?.dataset.bodyDigest;
+        const root = document.getElementById('app');
+        const digest = full ? null : root?.dataset.bodyDigest;
         if (digest) intent.body_digest = digest;
+        const shellDigest = full ? null : root?.dataset.shellDigest;
+        if (shellDigest) intent.shell_digest = shellDigest;
       } else {
         resumeSeq += 1;
       }

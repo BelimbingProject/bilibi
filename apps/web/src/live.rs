@@ -507,6 +507,8 @@ pub struct Chrome {
     pub html: String,
     /// The brand whose name ends the tab's title, where pages open in place.
     pub brand: Option<bilibi_ui::Brand>,
+    /// Digest of the shell around the page, when the side has one.
+    pub shell_digest: Option<String>,
 }
 /// The staff application's side: the shell around every page.
 pub struct Staff;
@@ -586,6 +588,7 @@ impl Side for Staff {
         Ok(Chrome {
             html: shell.html,
             brand: Some(shell.brand),
+            shell_digest: Some(shell.shell_digest),
         })
     }
     async fn prompt(app: &App, context: &Scope, back: &str) -> Option<String> {
@@ -991,6 +994,7 @@ struct Saved<C: 'static> {
     staged: HashMap<u64, StagedUpload>,
     page: Option<SavedMounted<C>>,
     panels: Vec<(PanelSpec, SavedMounted<C>)>,
+    sent_shell: Option<String>,
 }
 struct Panel<C: 'static> {
     spec: PanelSpec,
@@ -1063,6 +1067,10 @@ struct Session<S: Side> {
     /// holds: a body patch keeps what they show, so an event that wrote
     /// nothing need not refresh them.
     anchored: HashSet<String>,
+    /// Digest of the shell the browser holds, from the initial document or
+    /// the last full page sent. A write whose shell matches it patches only
+    /// `#app-content`.
+    sent_shell: Option<String>,
     /// Set while the page on its way to the browser has yet to get its panels
     /// ([`Self::owed_panels`]).
     owed: Option<Owed>,
@@ -1104,6 +1112,7 @@ impl<S: Side> Session<S> {
                 .into_values()
                 .map(|panel| (panel.spec, panel.mounted.save()))
                 .collect(),
+            sent_shell: self.sent_shell,
         };
         let (session, saved_id) = (saved.session.clone(), saved.id.clone());
         resumes.put(
@@ -1152,6 +1161,7 @@ impl<S: Side> Session<S> {
         self.step_up = None;
         self.sent.clear();
         self.anchored.clear();
+        self.sent_shell = saved.sent_shell;
         self.background = false;
     }
 }
@@ -1706,6 +1716,14 @@ impl<S: Side> Session<S> {
             // body, and they follow their own wakes and the timer.
             let quiet = opened && !wrote && !moved && body.redirect.is_none();
             let reply = if quiet { PageReply::BodyOnly } else { reply };
+            let can_skip_chrome = self.step_up.is_none() && !moved && body.redirect.is_none();
+            // A person's event that wrote may still have left the shell alone:
+            // page_message compares the shell it would send with the one the
+            // browser holds and patches only the page body when they match.
+            let body_only_if_shell_unchanged = opened
+                && matches!(reply, PageReply::Full)
+                && can_skip_chrome
+                && S::supports_body_only(app, &self.path, self.framed);
             let untouched = if quiet && self.address.is_none() {
                 self.anchored
                     .iter()
@@ -1743,7 +1761,6 @@ impl<S: Side> Session<S> {
                 && self.sent.get("page") == Some(&digest);
             let mut messages = Vec::new();
             if !unchanged {
-                let can_skip_chrome = self.step_up.is_none() && !moved && body.redirect.is_none();
                 match reply {
                     PageReply::InitialMount(ref client_digest)
                         if can_skip_chrome
@@ -1775,9 +1792,14 @@ impl<S: Side> Session<S> {
                         self.sent.insert("page".into(), digest);
                     }
                     _ => {
-                        messages.push(self.page_message(db, app, scope, body).await?);
-                        self.sent.clear();
+                        let message = self
+                            .page_message(db, app, scope, body, body_only_if_shell_unchanged)
+                            .await?;
+                        if message["body_only"].is_null() {
+                            self.sent.clear();
+                        }
                         self.sent.insert("page".into(), digest);
+                        messages.push(message);
                     }
                 }
             }
@@ -1834,7 +1856,7 @@ impl<S: Side> Session<S> {
                 .entry(key.clone())
                 .or_insert_with(|| value.clone());
         }
-        let message = self.page_message(db, app, scope, body).await?;
+        let message = self.page_message(db, app, scope, body, false).await?;
         self.query = query;
         self.address = address;
         self.sent.clear();
@@ -1984,6 +2006,7 @@ impl<S: Side> Session<S> {
         app: &App,
         scope: &S::Context,
         mut body: LiveBody,
+        body_only_if_shell_unchanged: bool,
     ) -> Result<Value> {
         let (path, page_html) = match &self.step_up {
             Some(gate) => {
@@ -1998,13 +2021,34 @@ impl<S: Side> Session<S> {
             }
             None => (self.path.as_str(), body.html.clone()),
         };
-        let Chrome { html, brand } =
-            S::chrome(db, app, scope, path, self.framed, &page_html).await?;
+        let Chrome {
+            html,
+            brand,
+            shell_digest,
+        } = S::chrome(db, app, scope, path, self.framed, &page_html).await?;
+        let digest = shell_digest.unwrap_or_else(|| crate::shell::shell_digest(&html, &page_html));
         if self.step_up.is_some() {
+            self.sent_shell = Some(digest);
             return Ok(
                 json!({"type":"page", "target":"app", "html":html, "url":Value::Null, "panel_params":false, "notice":notice_value(&body.notice), "rows":body.rows, "redirect":body.redirect, "events":events(&body.events)}),
             );
         }
+        if body_only_if_shell_unchanged && self.sent_shell.as_deref() == Some(digest.as_str()) {
+            let (url, panel_params) = self.finalize_page_url(scope, &mut body)?;
+            return Ok(json!({
+                "type": "page",
+                "target": "app-content",
+                "body_only": true,
+                "html": body.html,
+                "url": url,
+                "panel_params": panel_params,
+                "notice": notice_value(&body.notice),
+                "rows": body.rows,
+                "redirect": Value::Null,
+                "events": events(&body.events)
+            }));
+        }
+        self.sent_shell = Some(digest);
         // What the tab is called once the page is opened in place. A page of
         // one record leaves its name out: the browser takes it from the
         // page's heading, as it does for a pin.
@@ -2619,6 +2663,7 @@ impl<S: Side> Session<S> {
                 params,
                 step_up_return,
                 body_digest,
+                shell_digest,
                 resume,
             } => {
                 if let Some(resume) = &resume {
@@ -2633,6 +2678,9 @@ impl<S: Side> Session<S> {
                         return Err(Error::Invalid);
                     }
                 }
+                self.sent_shell = shell_digest.filter(|digest| {
+                    digest.len() == 16 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                });
                 self.mount(
                     db,
                     app,
@@ -2664,6 +2712,7 @@ impl<S: Side> Session<S> {
                 } else {
                     PageReply::Full
                 };
+                self.sent_shell = None;
                 let mounted = self
                     .mount(db, app, token, path.clone(), params, None, reply, None)
                     .await;
@@ -3030,6 +3079,7 @@ pub async fn run<S: Side>(
         background: false,
         sent: HashMap::new(),
         anchored: HashSet::new(),
+        sent_shell: None,
         owed: None,
     };
     // Whether the browser said its tab is out of view (`Event::Visibility`).
