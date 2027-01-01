@@ -47,7 +47,7 @@ pub use portal::{
 };
 pub use ratings::{RatingSummary, UsefulnessSummary};
 pub use store::{
-    ArticleView, Discovery, Draft, Facets, Publication, Revision, Search, SelectedSection, TagFacet,
+    ArticleView, Discovery, Draft, Facets, Revision, Search, SelectedSection, TagFacet,
 };
 pub use templates::{Template, TemplateInput};
 pub use transitions::TransitionInput;

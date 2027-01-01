@@ -478,22 +478,6 @@ impl Geonames {
         }
     }
 
-    /// Checks a draft as `create_postcode` would, without writing: the
-    /// form's live validation. Empty means the draft would be accepted.
-    pub async fn check_postcode(
-        &self,
-        db: &Db,
-        draft: &PostcodeDraft,
-    ) -> Result<Vec<FieldError>, Error> {
-        let client = db.get().await?;
-        Ok(
-            validated(&**client, draft, None, DivisionReview::Current, false)
-                .await?
-                .err()
-                .unwrap_or_default(),
-        )
-    }
-
     async fn index_row(
         &self,
         sql: &impl GenericClient,

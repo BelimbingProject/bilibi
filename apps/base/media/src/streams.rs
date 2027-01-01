@@ -170,34 +170,6 @@ impl Media {
         self.public_stored(client, claims.tenant, id).await
     }
 
-    /// Read a public asset held by an owner that can prove the tenant and
-    /// asset from its own configuration, for example an installed brand.
-    /// Releases the pooled checkout before opening storage, then rechecks live
-    /// state before returning the stream.
-    pub async fn open_tenant_public_asset(
-        &self,
-        db: &mut Db,
-        tenant: i64,
-        id: i64,
-    ) -> Result<FileStream> {
-        let source = {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            self.prepare_tenant_public_asset(&**client, tenant, id)
-                .await?
-        };
-        release_if_idle(db);
-        let file = self.stream(&source.roots, &source.row).await?;
-        {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let current = self.public_stored(&**client, tenant, id).await?;
-            if current.disk != source.row.disk || current.key != source.row.key {
-                return Err(Error::NotFound);
-            }
-        }
-        release_if_idle(db);
-        file.ok_or(Error::StorageUnavailable)
-    }
-
     pub async fn prepare_tenant_public_asset(
         &self,
         client: &(impl GenericClient + Sync),

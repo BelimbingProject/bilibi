@@ -2338,7 +2338,6 @@ dependencies = [
  "bilibi-ui",
  "inventory",
  "jiff",
- "libc",
  "serde_json",
  "sha2 0.11.1",
  "tokio",

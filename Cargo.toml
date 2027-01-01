@@ -62,7 +62,6 @@ fasttext = "=0.8.1"
 hmac = "0.13.0"
 # Random keys and secrets (Core User authenticator keys, Core Consent address keys).
 getrandom = "0.4.3"
-futures-core = "0.3"
 # Outgoing HTTPS (base/integration, and the agent command line in apps/cli)
 # over rustls with the ring provider; both trust the machine's own CA store too.
 rustls-native-certs = "0.8"

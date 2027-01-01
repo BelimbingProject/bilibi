@@ -295,16 +295,6 @@ impl Knowledge {
         Ok((fresh, row))
     }
 
-    pub async fn portal_categories(
-        &self,
-        db: &mut Db,
-        portal: &PortalScope,
-    ) -> Result<Vec<Category>> {
-        let client = db.get().await?;
-        let fresh = self.check_portal_access(&**client, portal).await?;
-        categories::categories_on(&**client, fresh.scope(), "external").await
-    }
-
     pub async fn portal_search(
         &self,
         db: &mut Db,
