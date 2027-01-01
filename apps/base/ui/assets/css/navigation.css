@@ -360,11 +360,11 @@
 }
 
 .app-nav-menu .app-nav-caret-closed {
-  display: inline;
+  display: inline-flex;
 }
 
 .app-nav-menu [data-nav-expanded="true"] > .app-nav-parent .app-nav-caret-open {
-  display: inline;
+  display: inline-flex;
 }
 
 .app-nav-menu [data-nav-expanded="true"] > .app-nav-parent .app-nav-caret-closed {
@@ -469,11 +469,11 @@
   }
 }
 
-/* Below `sm`, the shell scrolls with the page instead of pinning the top bar
- * and status bar around a fixed viewport: both bars scroll out of the way so
- * they never cover the content. The drawer and its backdrop stay fixed to the
- * viewport. From `sm` up the shell keeps its fixed height and inner scroll. */
-@media (max-width: 639px) {
+/* On phones (below `sm` or any coarse pointer), the shell scrolls with the
+ * page instead of pinning the top bar and status bar around a fixed viewport:
+ * both bars scroll out of the way so they never cover the content. A fine
+ * pointer from `sm` up keeps the fixed height and inner scroll. */
+@media (max-width: 639px), (pointer: coarse) {
   #app-shell {
     height: auto;
     min-height: 100dvh;
@@ -487,7 +487,10 @@
   #app-content {
     overflow: visible;
   }
+}
 
+/* The off-canvas drawer stays fixed to the viewport while the page scrolls. */
+@media (max-width: 639px), (max-width: 1023px) and (pointer: coarse) {
   #app-sidebar,
   #app-sidebar-backdrop {
     position: fixed;
