@@ -205,12 +205,7 @@ impl SubjectAdapter for RevisionOwner {
                 return Ok(());
             }
             bilibi_authz::authorize_key(tx, scope, VIEW).await?;
-            // A transition is checked as it locks the revision. Workflow asks
-            // again once the move is stored, when a revision taken down may
-            // give way to a draft this person cannot read.
-            if !matches!(op, Operation::Transition) {
-                readers::require_revision(tx, scope, subject.id).await?;
-            }
+            readers::require_revision(tx, scope, subject.id).await?;
             if matches!(
                 op,
                 Operation::Read | Operation::Transition | Operation::RecordInitial
@@ -358,7 +353,8 @@ impl SubjectAdapter for RevisionOwner {
                 }
                 tx.execute(
                     "UPDATE core_knowledge_articles \
-                     SET active_revision_id=$3, published_revision_id=$3, updated_at=now() \
+                     SET active_revision_id=$3, published_revision_id=$3, \
+                         taken_down_revision_id=NULL, updated_at=now() \
                      WHERE tenant_id=$1 AND id=$2",
                     &[&tenant, &before.article_id, &subject.id],
                 )
@@ -371,20 +367,36 @@ impl SubjectAdapter for RevisionOwner {
                 });
             } else if before.status == "published" {
                 passages::clear_revision_passages(tx, tenant, subject.id).await?;
-                let latest_rev: i64 = tx
+                let row = tx
                     .query_one(
-                        "SELECT id FROM core_knowledge_revisions \
+                        "SELECT id, category_id FROM core_knowledge_revisions \
                          WHERE tenant_id=$1 AND article_id=$2 AND deleted_at IS NULL \
                          ORDER BY number DESC LIMIT 1",
                         &[&tenant, &before.article_id],
                     )
-                    .await?
-                    .get(0);
+                    .await?;
+                let (latest_rev, next): (i64, Option<i64>) = (row.get(0), row.get(1));
+                // A draft in another category must not change who may open the
+                // article by being all that is left of it.
+                let limited = readers::limited(tx, tenant).await?;
+                let decides = next != before.category_id
+                    && [next, before.category_id]
+                        .iter()
+                        .flatten()
+                        .any(|category| limited.contains(category));
+                let taken_down = decides.then_some(subject.id);
                 tx.execute(
                     "UPDATE core_knowledge_articles \
-                     SET published_revision_id=NULL, active_revision_id=$4, updated_at=now() \
+                     SET published_revision_id=NULL, active_revision_id=$4, \
+                         taken_down_revision_id=$5, updated_at=now() \
                      WHERE tenant_id=$1 AND id=$2 AND published_revision_id=$3",
-                    &[&tenant, &before.article_id, &subject.id, &latest_rev],
+                    &[
+                        &tenant,
+                        &before.article_id,
+                        &subject.id,
+                        &latest_rev,
+                        &taken_down,
+                    ],
                 )
                 .await?;
                 changes.push(Change {

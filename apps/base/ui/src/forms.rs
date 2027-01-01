@@ -356,6 +356,28 @@ impl InputKind {
     }
 }
 
+/// The heading drawn above option `index`: its group, when it starts a new
+/// group and the options fall into more than one, so a list of one group shows
+/// no heading.
+fn group_heading(options: &[Choice], index: usize) -> Option<&str> {
+    let group = options.get(index)?.group.as_str();
+    let first = options.first()?.group.as_str();
+    let grouped = options.iter().any(|option| option.group != first);
+    let starts = index == 0 || options[index - 1].group != group;
+    (grouped && starts && !group.is_empty()).then_some(group)
+}
+
+/// The index of the option whose heading names option `index`'s group, for its
+/// `aria-describedby`: a screen reader hears the group too.
+fn group_start(options: &[Choice], index: usize) -> Option<usize> {
+    let group = options.get(index)?.group.as_str();
+    (0..=index)
+        .rev()
+        .take_while(|at| options[*at].group == group)
+        .last()
+        .filter(|start| group_heading(options, *start).is_some())
+}
+
 /// One option of a select, combobox, multi-select or radio group.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
@@ -365,8 +387,9 @@ pub struct Choice {
     /// italic by a combobox or multi-select, and searched like the name.
     /// A native select ignores it.
     pub detail: String,
-    /// The heading a combobox shows above this option and the ones after it
-    /// that share it, such as "Already used". A native select ignores it.
+    /// The heading a combobox or a multi-select with local options shows above
+    /// this option and the ones after it that share it, such as "Already
+    /// used". A native select ignores it.
     pub group: String,
     /// An instant displayed alongside a combobox option.
     pub(crate) instant: Option<crate::flex_table::Instant>,
@@ -407,7 +430,7 @@ impl Choice {
         self
     }
 
-    /// Puts the option under a combobox heading; see [`Choice::group`].
+    /// Puts the option under a heading; see [`Choice::group`].
     pub fn group(mut self, group: impl Into<String>) -> Self {
         self.group = group.into();
         self
@@ -1535,26 +1558,15 @@ impl Combobox {
         }
     }
 
-    /// The heading drawn above option `index`: its group, when it starts a
-    /// new group and the options fall into more than one, so a list of one
-    /// group shows no heading.
+    /// The heading drawn above option `index`; see [`group_heading`].
     pub fn group_heading(&self, index: &usize) -> Option<&str> {
-        let group = self.options.get(*index)?.group.as_str();
-        let first = self.options.first()?.group.as_str();
-        let grouped = self.options.iter().any(|option| option.group != first);
-        let starts = *index == 0 || self.options[*index - 1].group != group;
-        (grouped && starts && !group.is_empty()).then_some(group)
+        group_heading(&self.options, *index)
     }
 
-    /// The index of the option whose heading names option `index`'s group,
-    /// for its `aria-describedby`: a screen reader hears the group too.
+    /// The option whose heading names option `index`'s group; see
+    /// [`group_start`].
     pub fn group_start(&self, index: &usize) -> Option<usize> {
-        let group = self.options.get(*index)?.group.as_str();
-        (0..=*index)
-            .rev()
-            .take_while(|at| self.options[*at].group == group)
-            .last()
-            .filter(|start| self.group_heading(start).is_some())
+        group_start(&self.options, *index)
     }
 
     pub fn selected(&self) -> Option<&Choice> {

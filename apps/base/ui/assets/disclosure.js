@@ -240,7 +240,8 @@
             : (templates[1] || templates[0]).replace(":count", ticked)
         }
         const count = this.el.querySelector("[data-selected-count]")
-        if (count && count.textContent !== `(${ticked} selected)`) count.textContent = `(${ticked} selected)`
+        const counted = ticked ? `(${ticked} selected)` : ""
+        if (count && count.textContent !== counted) count.textContent = counted
         const placeholder = this.el.querySelector("[data-chip-placeholder]")
         if (placeholder && placeholder.hidden !== ticked > 0) placeholder.hidden = ticked > 0
         this.scheduleChips()
@@ -255,6 +256,13 @@
           const hide = query.length > 0 && !option.textContent.toLocaleLowerCase().includes(query)
           if (option.hidden !== hide) option.hidden = hide
           if (!hide) visible++
+        }
+        // A heading goes with the last of its options.
+        for (const heading of this.el.querySelectorAll("[data-option-group]")) {
+          let next = heading.nextElementSibling
+          while (next?.matches("[data-multi-option]") && next.hidden) next = next.nextElementSibling
+          const hide = !next?.matches("[data-multi-option]")
+          if (heading.hidden !== hide) heading.hidden = hide
         }
         const empty = this.el.querySelector("[data-multi-no-matches]")
         if (empty) {

@@ -204,6 +204,9 @@ inventory::submit! {
         ),(
             "core-knowledge-005-category-readers",
             include_str!("../migrations/005-category-readers.sql"),
+        ),(
+            "core-knowledge-006-taken-down-articles",
+            include_str!("../migrations/006-taken-down-articles.sql"),
         )],
         services: &[
             Service {

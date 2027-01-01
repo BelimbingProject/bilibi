@@ -164,7 +164,7 @@ static GRID: GridContribution = GridContribution {
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id = a.tenant_id \
-                  AND r.id = COALESCE(a.published_revision_id, a.active_revision_id) \
+                  AND r.id = COALESCE(a.published_revision_id, a.taken_down_revision_id, a.active_revision_id) \
                   AND r.deleted_at IS NULL \
                  WHERE a.tenant_id = $1 AND a.deleted_at IS NULL AND ", grid_readable!()),
             ),
@@ -212,7 +212,7 @@ static GRID: GridContribution = GridContribution {
                    ON a.tenant_id = l.tenant_id AND a.id = l.article_id AND a.deleted_at IS NULL \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id = a.tenant_id \
-                  AND r.id = COALESCE(a.published_revision_id, a.active_revision_id) \
+                  AND r.id = COALESCE(a.published_revision_id, a.taken_down_revision_id, a.active_revision_id) \
                  WHERE l.tenant_id = $1 AND ", grid_readable!()),
             ),
             "id",

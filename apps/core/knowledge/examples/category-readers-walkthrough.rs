@@ -469,6 +469,15 @@ impl Desk {
         Ok(())
     }
 
+    /// How many articles `who` can list.
+    async fn listed(&self, db: &mut Db, who: &Person) -> Result<i64, BoxError> {
+        let found = self
+            .read(db, &who.scope, "core.knowledge.article.list", json!({}))
+            .await?;
+        let rows = found.as_array().ok_or("the list is not a list")?;
+        Ok(i64::try_from(rows.len())?)
+    }
+
     /// Set who can read a category, from its current version.
     async fn limit(
         &self,
@@ -793,10 +802,19 @@ async fn main() -> Result<(), BoxError> {
     }
 
     println!("== 3. limited to one role and one company");
+    let before = desk.listed(db, &manager).await?;
     let saved = desk.limit(db, &manager, pay, only.clone()).await?;
+    let lost = before - desk.listed(db, &manager).await?;
     ensure(
         saved["readable"] == json!(false) && saved["readers"]["roles"][0]["name"] == "Payroll team",
         "the manager is told that they are not among the readers",
+    )?;
+    ensure(
+        lost >= 2
+            && saved["effect"]["hidden_from_you"] == lost
+            && saved["effect"]["hidden_from_some_staff"] == lost
+            && saved["effect"]["opened_to_more_staff"] == 0,
+        format!("the manager is told of the {lost} articles they lose: {saved}"),
     )?;
     desk.expect(db, &payroll, &top, true, "holds the role")
         .await?;
@@ -1028,6 +1046,21 @@ async fn main() -> Result<(), BoxError> {
         down["revision_id"] == still["revision_id"] && !down.to_string().contains("wombat"),
         "unpublishing answers with the text that was taken down",
     )?;
+    // The waiting draft does not take the article away from those outside.
+    for who in [&outsider, &manager] {
+        let after = desk
+            .read(
+                db,
+                &who.scope,
+                "core.knowledge.article.get",
+                json!({"article_id": open["article_id"]}),
+            )
+            .await?;
+        ensure(
+            after["revision_id"] == still["revision_id"] && !after.to_string().contains("wombat"),
+            format!("{} still opens the article taken down", who.name),
+        )?;
+    }
     desk.write(
         db,
         &payroll,
@@ -1041,6 +1074,13 @@ async fn main() -> Result<(), BoxError> {
         // without showing it.
         ensure(!e.to_string().contains("wombat"), "no title in the refusal")
     })?;
+    desk.read(
+        db,
+        &outsider.scope,
+        "core.knowledge.article.get",
+        json!({"article_id": open["article_id"]}),
+    )
+    .await?;
 
     // An article moved into the closed category stays there when its latest
     // revision is taken down and deleted.
@@ -1174,15 +1214,15 @@ async fn main() -> Result<(), BoxError> {
         .limit(db, &manager, bonus, json!({"roles": [role]}))
         .await?;
     ensure(
-        narrower["opened_to_more_staff"] == 0,
+        narrower["effect"]["opened_to_more_staff"] == 0,
         "a narrower limit opens nothing",
     )?;
     let wider = desk.limit(db, &manager, bonus, Value::Null).await?;
     ensure(
-        wider["opened_to_more_staff"]
+        wider["effect"]["opened_to_more_staff"]
             .as_i64()
             .is_some_and(|n| n >= 1)
-            && wider["opened_to_all_staff"] == 0,
+            && wider["effect"]["opened_to_all_staff"] == 0,
         format!("back to the wider limit above, the gain is counted: {wider}"),
     )?;
 
@@ -1305,7 +1345,7 @@ async fn main() -> Result<(), BoxError> {
         if !visible {
             let saved = desk.limit(db, &manager, shared, only.clone()).await?;
             ensure(
-                saved["hidden_from_customers"] == 1,
+                saved["effect"]["hidden_from_customers"] == 1,
                 "the save counts the help article customers lose",
             )?;
         }
@@ -1369,7 +1409,8 @@ async fn main() -> Result<(), BoxError> {
         if !visible {
             let saved = desk.limit(db, &manager, shared, Value::Null).await?;
             ensure(
-                saved["opened_to_all_staff"] == 1 && saved["opened_to_customers"] == 1,
+                saved["effect"]["opened_to_all_staff"] == 1
+                    && saved["effect"]["opened_to_customers"] == 1,
                 "the save counts the article all staff and customers gain",
             )?;
         }
@@ -1543,7 +1584,7 @@ async fn main() -> Result<(), BoxError> {
     println!("== 9. opened again, every path answers everyone");
     let opened = desk.limit(db, &manager, pay, Value::Null).await?;
     ensure(
-        opened["opened_to_all_staff"]
+        opened["effect"]["opened_to_all_staff"]
             .as_i64()
             .is_some_and(|n| n >= 2),
         "the save counts the articles all staff gain",

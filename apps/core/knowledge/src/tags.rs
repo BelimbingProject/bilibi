@@ -22,7 +22,7 @@ impl Knowledge {
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
-                  AND r.id IN (a.published_revision_id, a.active_revision_id) \
+                  AND r.id IN (a.published_revision_id, a.taken_down_revision_id, a.active_revision_id) \
                   AND r.deleted_at IS NULL, \
                  LATERAL unnest(r.tags) AS t \
                  WHERE a.tenant_id=$1 AND a.deleted_at IS NULL AND strpos(t, $2) > 0 AND {} \

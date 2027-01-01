@@ -10,7 +10,10 @@ use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashSet, ops::Deref};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Deref,
+};
 use tokio_postgres::{GenericClient, Row};
 
 const MAX_CATEGORY_NAME: usize = 120;
@@ -45,6 +48,8 @@ pub struct ManagedCategory {
     pub readers: Option<CategoryReaders>,
     /// Whether the manager asking may read its articles.
     pub readable: bool,
+    /// Published articles that customers can read. None under a limit.
+    pub customer_articles: i64,
 }
 
 impl Deref for ManagedCategory {
@@ -58,15 +63,17 @@ impl Deref for ManagedCategory {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedCategory {
     #[serde(flatten)]
-    pub managed: ManagedCategory,
-    #[serde(flatten)]
+    pub category: Category,
+    pub readers: Option<CategoryReaders>,
+    /// Whether the person who saved it may read its articles.
+    pub readable: bool,
     pub effect: ReadersEffect,
 }
 
 impl Deref for SavedCategory {
     type Target = Category;
     fn deref(&self) -> &Category {
-        &self.managed.category
+        &self.category
     }
 }
 
@@ -75,7 +82,16 @@ struct CheckedSave {
     name: String,
     before: Option<CategoryReaders>,
     readers: Option<CategoryReaders>,
+    readable: bool,
     effect: ReadersEffect,
+}
+
+/// Who can read a category now and after a change, and what the change does.
+pub(crate) struct CheckedReaders {
+    pub before: Option<CategoryReaders>,
+    pub after: Option<CategoryReaders>,
+    pub readable: bool,
+    pub effect: ReadersEffect,
 }
 
 /// A category about to be deleted, and where its articles go.
@@ -94,29 +110,15 @@ impl Deletion {
     pub fn consequence(&self) -> String {
         let mut text = match &self.moves_to_name {
             Some(parent) => format!("Articles in this category move to “{parent}”."),
-            None => "Articles in this category stay and become uncategorised.".into(),
+            None => "Articles in this category stay, without a category.".into(),
         };
-        match self.effect.opened_to_more_staff {
-            0 => {}
-            1 => text.push_str(" More staff can then read 1 article."),
-            n => text.push_str(&format!(" More staff can then read {n} articles.")),
-        }
-        match self.effect.opened_to_all_staff {
-            0 => {}
-            1 => text.push_str(" All staff can then read 1 article that is limited now."),
-            n => text.push_str(&format!(
-                " All staff can then read {n} articles that are limited now."
-            )),
-        }
-        match self.effect.opened_to_customers {
-            0 => {}
-            all if all == self.effect.opened_to_all_staff => text.push_str(" So can customers."),
-            some => text.push_str(&format!(" Customers can read {some} of them too.")),
+        for sentence in self.effect.before_saving() {
+            text.push(' ');
+            text.push_str(&sentence);
         }
         text
     }
 }
-
 fn decode_category(row: &Row) -> Category {
     Category {
         id: row.get(0),
@@ -162,13 +164,20 @@ pub(crate) async fn managed_on(
     scope: &Scope,
 ) -> Result<Vec<ManagedCategory>> {
     let closed = readers::closed(client, scope).await?;
+    let limited = readers::limited(client, scope.tenant()).await?;
     let mut limits = readers::readers_on(client, scope.tenant()).await?;
+    let for_customers: HashMap<i64, i64> = list_on(client, scope.tenant(), "external", &limited)
+        .await?
+        .into_iter()
+        .map(|c| (c.id, c.published_count))
+        .collect();
     Ok(list_on(client, scope.tenant(), "internal", &[])
         .await?
         .into_iter()
         .map(|category| ManagedCategory {
             readers: limits.remove(&category.id),
             readable: !closed.contains(&category.id),
+            customer_articles: for_customers.get(&category.id).copied().unwrap_or(0),
             category,
         })
         .collect())
@@ -297,11 +306,40 @@ impl Knowledge {
             "name": checked.name,
             "position": input.position,
             "readers": checked.readers,
-            "opened_to_all_staff": checked.effect.opened_to_all_staff,
-            "opened_to_more_staff": checked.effect.opened_to_more_staff,
-            "opened_to_customers": checked.effect.opened_to_customers,
-            "hidden_from_customers": checked.effect.hidden_from_customers,
+            "readable": checked.readable,
+            "effect": checked.effect,
         }))
+    }
+
+    /// The limit a save will leave on a category, what it does to who reads
+    /// its articles, and whether `scope` may read them after it.
+    pub(crate) async fn check_readers(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        id: Option<i64>,
+        parent: Option<i64>,
+        change: &ReadersChange,
+    ) -> Result<CheckedReaders> {
+        let scope = self.fresh(client, scope, MANAGE).await?;
+        let before = match id {
+            Some(id) => readers::readers_on(client, scope.tenant())
+                .await?
+                .remove(&id),
+            None => None,
+        };
+        let after = readers::check_change(client, &scope, before.as_ref(), change).await?;
+        let next = Next::Saved {
+            parent,
+            readers: after.as_ref(),
+        };
+        let (effect, readable) = effect_on(client, &scope, id, next).await?;
+        Ok(CheckedReaders {
+            before,
+            after,
+            readable,
+            effect,
+        })
     }
 
     async fn check_save(
@@ -334,28 +372,15 @@ impl Knowledge {
             }
         }
         check_no_cycle(client, scope.tenant(), input.id, input.parent_id).await?;
-        let before = match input.id {
-            Some(id) => readers::readers_on(client, scope.tenant())
-                .await?
-                .remove(&id),
-            None => None,
-        };
-        let after = readers::check_change(client, &scope, before.as_ref(), &input.readers).await?;
-        let effect = match input.id {
-            Some(id) => {
-                let next = Next::Saved {
-                    parent: input.parent_id,
-                    readers: after.as_ref(),
-                };
-                effect_on(client, scope.tenant(), id, next).await?
-            }
-            None => ReadersEffect::default(),
-        };
+        let checked = self
+            .check_readers(client, &scope, input.id, input.parent_id, &input.readers)
+            .await?;
         Ok(CheckedSave {
             name: name.to_owned(),
-            before,
-            readers: after,
-            effect,
+            before: checked.before,
+            readers: checked.after,
+            readable: checked.readable,
+            effect: checked.effect,
         })
     }
 
@@ -376,6 +401,7 @@ impl Knowledge {
             name,
             before,
             readers: after,
+            readable,
             effect,
         } = checked;
         let limit = after.clone();
@@ -451,15 +477,10 @@ impl Knowledge {
             })
         })
         .await?;
-        let readable = !readers::closed(tx.sql(), &scope)
-            .await?
-            .contains(&category.id);
         Ok(SavedCategory {
-            managed: ManagedCategory {
-                category,
-                readers: limit,
-                readable,
-            },
+            category,
+            readers: limit,
+            readable,
             effect,
         })
     }
@@ -548,9 +569,7 @@ impl Knowledge {
             "name": deletion.name,
             "parent_id": deletion.parent_id,
             "articles_move_to": deletion.moves_to,
-            "opened_to_all_staff": deletion.effect.opened_to_all_staff,
-            "opened_to_more_staff": deletion.effect.opened_to_more_staff,
-            "opened_to_customers": deletion.effect.opened_to_customers,
+            "effect": deletion.effect,
         }))
     }
 
@@ -584,7 +603,7 @@ impl Knowledge {
             articles: moves_to,
             below: parent_id,
         };
-        let effect = effect_on(client, scope.tenant(), id, next).await?;
+        let (effect, _) = effect_on(client, &scope, Some(id), next).await?;
         Ok(Deletion {
             name: row.get(0),
             parent_id,

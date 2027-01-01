@@ -1,7 +1,7 @@
 //! Shared one-step `+ Article` modal (`core.knowledge.article.create`), reused
 //! by `/knowledge`, the `Unanswered` tab, and `record.knowledge` panels.
 use super::{render, Pages, Refusal, UPLOAD_FILES};
-use crate::{Category, Gap, Language, Reference, Template};
+use crate::{readers::OpenCategories, Gap, Language, Reference, Template};
 use askama::Template as AskamaTemplate;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -211,7 +211,7 @@ impl NewArticleModal {
     pub fn render(
         &self,
         prefix: &str,
-        categories: &[Category],
+        categories: &OpenCategories,
         languages: &[Language],
         templates: &[Template],
         uploads: &Uploads,
@@ -277,14 +277,13 @@ impl NewArticleModal {
             ])
             .errors(self.field_errors("audience"));
 
-        let mut cat_choices = vec![Choice::new("No category", "")];
-        for c in categories {
-            cat_choices.push(Choice::new(&c.name, c.id.to_string()));
-        }
+        let who = categories.who(self.category_id.parse().ok(), &self.audience, "draft");
         let cat_combo = Combobox::new(format!("{prefix}-article-category"), "article[category_id]")
             .label("Category")
             .value(&self.category_id)
-            .options(cat_choices)
+            .options(categories.choices(&self.audience, "draft"))
+            .detail_below()
+            .hint(format!("Who can read: {who}"))
             .errors(self.field_errors("category_id"));
 
         let lang_choices: Vec<Choice> = languages

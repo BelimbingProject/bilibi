@@ -7,7 +7,7 @@ use super::{
     audience_badge_for, audience_label, render, revision_path, status_badge_for, tags::TagsEdit,
     uploads, Clock, DetailShell, Pages, INDEX,
 };
-use crate::{Category, RatingSummary, Revision};
+use crate::{readers::OpenCategories, RatingSummary, Revision};
 
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -200,7 +200,7 @@ impl ArticlePage {
             .await?;
         let clock = self.pages.clock(db, scope).await?;
 
-        let (view, active_rev, categories, who_can_read) = {
+        let (view, active_rev, categories) = {
             let client = db.get().await?;
             let fresh = self
                 .pages
@@ -226,15 +226,8 @@ impl ArticlePage {
                 .knowledge
                 .article_view_for_revision_on(&**client, &fresh, revision, false, &[])
                 .await?;
-            let cats = crate::categories::categories_on(&**client, &fresh, "internal").await?;
-            let who = match view.revision.category_id {
-                Some(id) => {
-                    let limits = crate::readers::readers_on(&**client, fresh.tenant()).await?;
-                    crate::readers::who_can_read(id, &cats.iter().collect::<Vec<_>>(), &limits)
-                }
-                None => None,
-            };
-            (view, active_rev, cats, who)
+            let cats = OpenCategories::on(&**client, &fresh).await?;
+            (view, active_rev, cats)
         };
         let rev = &view.revision;
         self.shown = (rev.id, rev.version);
@@ -425,7 +418,6 @@ impl ArticlePage {
         parts.push(self.render_facts_card(
             rev,
             &categories,
-            who_can_read.as_deref(),
             &languages,
             &clock,
             &author_name,
@@ -543,8 +535,7 @@ impl ArticlePage {
     fn render_facts_card(
         &self,
         rev: &Revision,
-        categories: &[Category],
-        who_can_read: Option<&str>,
+        categories: &OpenCategories,
         languages: &[crate::Language],
         clock: &Clock,
         author_name: &str,
@@ -552,12 +543,8 @@ impl ArticlePage {
     ) -> Result<Html> {
         let cat_label = rev
             .category_id
-            .and_then(|id| categories.iter().find(|c| c.id == id))
+            .and_then(|id| categories.list.iter().find(|c| c.id == id))
             .map_or("No category", |c| c.name.as_str());
-        let mut cat_choices = vec![Choice::new("No category", "")];
-        for c in categories {
-            cat_choices.push(Choice::new(&c.name, c.id.to_string()));
-        }
         let cat_val = rev
             .category_id
             .map_or_else(String::new, |id| id.to_string());
@@ -632,24 +619,17 @@ impl ArticlePage {
                 editor: render(
                     Combobox::new("knowledge-edit-category", "category_id")
                         .value(&cat_val)
-                        .options(cat_choices),
+                        .options(categories.choices(&rev.audience, &rev.status))
+                        .detail_below(),
                 )?,
             })?,
         }]);
-        // A limit also keeps customers out, whatever the audience says.
-        if let Some(who) = who_can_read {
-            let who = if rev.audience == "external" {
-                format!("{who}. Customers cannot read this article.")
-            } else {
-                who.to_owned()
-            };
-            items.push(Fact {
+        items.extend([
+            Fact {
                 title: "Who can read",
                 id: "knowledge-fact-cell-readers",
-                value: Html::text(&who),
-            });
-        }
-        items.extend([
+                value: Html::text(&categories.who(rev.category_id, &rev.audience, &rev.status)),
+            },
             Fact {
                 title: "Summary",
                 id: "knowledge-fact-cell-summary",

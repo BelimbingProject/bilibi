@@ -186,7 +186,7 @@ fn open_gap(closed: usize) -> String {
     format!(
         "NOT EXISTS (SELECT 1 FROM core_knowledge_articles a \
             JOIN core_knowledge_revisions shown ON shown.tenant_id=a.tenant_id \
-             AND shown.id=COALESCE(a.published_revision_id, a.active_revision_id) \
+             AND shown.id=COALESCE(a.published_revision_id, a.taken_down_revision_id, a.active_revision_id) \
             WHERE a.tenant_id=core_knowledge_gaps.tenant_id AND a.id=core_knowledge_gaps.article_id \
               AND shown.category_id = ANY(${closed}::bigint[]))"
     )

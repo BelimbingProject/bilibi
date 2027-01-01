@@ -250,14 +250,8 @@ impl Knowledge {
             }
         }
 
-        match self
-            .revision_on(tx.sql(), &scope, rev.article_id, None)
+        self.revision_on(tx.sql(), &scope, rev.article_id, None)
             .await
-        {
-            // Taken down, the article shows a draft this person may not read.
-            Err(Error::NotFound) => store::revision_by_id(tx.sql(), scope.tenant(), rev.id).await,
-            shown => shown,
-        }
     }
 
     /// For a knowledge manager, the draft of an article that they may not read
@@ -362,8 +356,19 @@ impl Knowledge {
         let old_title = rev.title.clone();
         let old_ver = rev.version;
         let category = rev.category_id;
-        // Nothing published is left to decide who may read the article.
+        let taken_down: Option<i64> = tx
+            .sql()
+            .query_one(
+                "SELECT taken_down_revision_id FROM core_knowledge_articles \
+                 WHERE tenant_id=$1 AND id=$2",
+                &[&tenant, &art_id],
+            )
+            .await?
+            .get(0);
+        let taken_down = taken_down.filter(|id| *id != rev_id);
+        // No open text is left to decide who may read the article.
         let keeps_limit = rev.published_revision_id.is_none()
+            && taken_down.is_none()
             && match category {
                 Some(id) => readers::limited(tx.sql(), tenant).await?.contains(&id),
                 None => false,
@@ -387,6 +392,7 @@ impl Knowledge {
                         )
                         .await?
                         .map(|r| r.get::<_, i64>(0));
+                    let remaining = taken_down.or(remaining);
                     let mut changes = vec![Change {
                         kind: REVISION_RECORD.into(),
                         id: rev_id,
@@ -396,7 +402,8 @@ impl Knowledge {
                     if let Some(next_active) = remaining {
                         sql.execute(
                             "UPDATE core_knowledge_articles \
-                             SET active_revision_id=$3, updated_at=now() \
+                             SET active_revision_id=$3, taken_down_revision_id=NULL, \
+                                 updated_at=now() \
                              WHERE tenant_id=$1 AND id=$2",
                             &[&tenant, &art_id, &next_active],
                         )
@@ -410,7 +417,7 @@ impl Knowledge {
                     } else {
                         sql.execute(
                             "UPDATE core_knowledge_articles \
-                             SET active_revision_id=NULL, published_revision_id=NULL, deleted_at=now(), updated_at=now() \
+                             SET active_revision_id=NULL, published_revision_id=NULL, taken_down_revision_id=NULL, deleted_at=now(), updated_at=now() \
                              WHERE tenant_id=$1 AND id=$2",
                             &[&tenant, &art_id],
                         )
