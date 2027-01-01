@@ -1,11 +1,15 @@
 //! Hierarchical article categories (`core_knowledge_categories`) with cycle
-//! detection, sibling ordering, and audience-filtered counts.
-use crate::{store, Knowledge, CATEGORY_RECORD, MANAGE, VIEW};
+//! detection, sibling ordering, and audience-filtered counts. Who may read one
+//! is in `readers`.
+use crate::{
+    readers::{self, CategoryReaders, ReadersChange},
+    store, Knowledge, CATEGORY_RECORD, MANAGE, VIEW,
+};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Deref};
 use tokio_postgres::{GenericClient, Row};
 
 const MAX_CATEGORY_NAME: usize = 120;
@@ -27,6 +31,135 @@ pub struct CategoryInput {
     pub parent_id: Option<i64>,
     pub name: String,
     pub position: i32,
+    pub readers: ReadersChange,
+}
+
+/// A category as its managers see it, also one whose articles they may not read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedCategory {
+    #[serde(flatten)]
+    pub category: Category,
+    /// Who it is limited to; `None` is all staff. A category above may limit
+    /// it further.
+    pub readers: Option<CategoryReaders>,
+    /// Whether the manager asking may read its articles.
+    pub readable: bool,
+}
+
+impl Deref for ManagedCategory {
+    type Target = Category;
+    fn deref(&self) -> &Category {
+        &self.category
+    }
+}
+
+/// A saved category and what saving it did to who reads its articles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedCategory {
+    #[serde(flatten)]
+    pub managed: ManagedCategory,
+    #[serde(flatten)]
+    pub effect: ReadersEffect,
+}
+
+impl Deref for SavedCategory {
+    type Target = Category;
+    fn deref(&self) -> &Category {
+        &self.managed.category
+    }
+}
+
+/// Articles a category change opens to all staff and to customers, or takes off
+/// customer Help.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadersEffect {
+    pub opened_to_all_staff: i64,
+    pub opened_to_customers: i64,
+    pub hidden_from_customers: i64,
+}
+
+/// What a category change does, given whether the category was and will be
+/// under a limit, its own or one above it.
+async fn effect_on(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    category: i64,
+    (was, will): (bool, bool),
+) -> Result<ReadersEffect> {
+    if was == will {
+        return Ok(ReadersEffect::default());
+    }
+    // A category below with its own limit keeps it, so the change stops there.
+    let row = client
+        .query_one(
+            "WITH RECURSIVE changed(id) AS (\
+                SELECT $2::bigint UNION \
+                SELECT c.id FROM core_knowledge_categories c JOIN changed p ON c.parent_id=p.id \
+                WHERE c.tenant_id=$1 AND NOT c.limited\
+             ) \
+             SELECT COUNT(DISTINCT a.id)::bigint, \
+                COUNT(*) FILTER (WHERE r.id=a.published_revision_id AND r.status='published' \
+                    AND r.audience='external' AND (r.expires_at IS NULL OR r.expires_at > now()))::bigint \
+             FROM core_knowledge_articles a \
+             JOIN core_knowledge_revisions r ON r.tenant_id=a.tenant_id \
+              AND r.id IN (a.published_revision_id, a.active_revision_id) AND r.deleted_at IS NULL \
+             WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
+               AND r.category_id IN (SELECT id FROM changed)",
+            &[&tenant, &category],
+        )
+        .await?;
+    Ok(if was {
+        ReadersEffect {
+            opened_to_all_staff: row.get(0),
+            opened_to_customers: row.get(1),
+            ..ReadersEffect::default()
+        }
+    } else {
+        ReadersEffect {
+            hidden_from_customers: row.get(1),
+            ..ReadersEffect::default()
+        }
+    })
+}
+
+/// A checked category save: the limit it will have and what that changes.
+struct CheckedSave {
+    name: String,
+    before: Option<CategoryReaders>,
+    readers: Option<CategoryReaders>,
+    effect: ReadersEffect,
+}
+
+/// A category about to be deleted, and where its articles go.
+pub(crate) struct Deletion {
+    pub name: String,
+    pub parent_id: Option<i64>,
+    /// The category above, when a limit holds there: the articles move up to
+    /// it instead of opening to everyone as uncategorised.
+    pub moves_to: Option<i64>,
+    pub moves_to_name: Option<String>,
+    pub effect: ReadersEffect,
+}
+
+impl Deletion {
+    /// What happens to the articles, for the confirmation.
+    pub fn consequence(&self) -> String {
+        if let Some(parent) = &self.moves_to_name {
+            return format!("Articles in this category move to “{parent}”.");
+        }
+        let stay = "Articles in this category stay and become uncategorised.";
+        let mut text = match self.effect.opened_to_all_staff {
+            0 => return stay.into(),
+            1 => format!("{stay} All staff can then read 1 article that is limited now."),
+            n => format!("{stay} All staff can then read {n} articles that are limited now."),
+        };
+        match self.effect.opened_to_customers {
+            0 => {}
+            all if all == self.effect.opened_to_all_staff => text.push_str(" So can customers."),
+            some => text.push_str(&format!(" Customers can read {some} of them too.")),
+        }
+        text
+    }
 }
 
 fn decode_category(row: &Row) -> Category {
@@ -46,25 +179,8 @@ pub(crate) async fn categories_on(
     audience: &str,
 ) -> Result<Vec<Category>> {
     store::validate_audience(audience)?;
-    let rows = client
-        .query(
-            "SELECT c.id, c.parent_id, c.name, c.position, \
-                COUNT(a.id)::bigint AS published_count, c.version \
-             FROM core_knowledge_categories c \
-             LEFT JOIN core_knowledge_revisions r \
-               ON r.tenant_id=c.tenant_id AND r.category_id=c.id AND r.deleted_at IS NULL \
-              AND r.status='published' AND (r.expires_at IS NULL OR r.expires_at > now()) \
-              AND ($2='internal' OR r.audience='external' OR ($2='partner' AND r.audience='partner')) \
-             LEFT JOIN core_knowledge_articles a \
-               ON a.tenant_id=r.tenant_id AND a.id=r.article_id \
-              AND a.published_revision_id=r.id AND a.deleted_at IS NULL \
-             WHERE c.tenant_id=$1 \
-             GROUP BY c.id, c.parent_id, c.name, c.position, c.version \
-             ORDER BY c.position ASC, lower(c.name) ASC, c.id ASC",
-            &[&scope.tenant(), &audience],
-        )
-        .await?;
-    let all: Vec<Category> = rows.iter().map(decode_category).collect();
+    let closed = readers::closed_for(client, scope, audience).await?;
+    let all = list_on(client, scope.tenant(), audience, &closed).await?;
     if audience != "external" {
         return Ok(all);
     }
@@ -83,6 +199,51 @@ pub(crate) async fn categories_on(
         }
     }
     Ok(all.into_iter().filter(|c| keep.contains(&c.id)).collect())
+}
+
+/// Every category with its limit, for the people who manage them.
+pub(crate) async fn managed_on(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+) -> Result<Vec<ManagedCategory>> {
+    let closed = readers::closed(client, scope).await?;
+    let mut limits = readers::readers_on(client, scope.tenant()).await?;
+    Ok(list_on(client, scope.tenant(), "internal", &[])
+        .await?
+        .into_iter()
+        .map(|category| ManagedCategory {
+            readers: limits.remove(&category.id),
+            readable: !closed.contains(&category.id),
+            category,
+        })
+        .collect())
+}
+
+async fn list_on(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    audience: &str,
+    closed: &[i64],
+) -> Result<Vec<Category>> {
+    let rows = client
+        .query(
+            "SELECT c.id, c.parent_id, c.name, c.position, \
+                COUNT(a.id)::bigint AS published_count, c.version \
+             FROM core_knowledge_categories c \
+             LEFT JOIN core_knowledge_revisions r \
+               ON r.tenant_id=c.tenant_id AND r.category_id=c.id AND r.deleted_at IS NULL \
+              AND r.status='published' AND (r.expires_at IS NULL OR r.expires_at > now()) \
+              AND ($2='internal' OR r.audience='external' OR ($2='partner' AND r.audience='partner')) \
+             LEFT JOIN core_knowledge_articles a \
+               ON a.tenant_id=r.tenant_id AND a.id=r.article_id \
+              AND a.published_revision_id=r.id AND a.deleted_at IS NULL \
+             WHERE c.tenant_id=$1 AND NOT (c.id = ANY($3)) \
+             GROUP BY c.id, c.parent_id, c.name, c.position, c.version \
+             ORDER BY c.position ASC, lower(c.name) ASC, c.id ASC",
+            &[&tenant, &audience, &closed],
+        )
+        .await?;
+    Ok(rows.iter().map(decode_category).collect())
 }
 
 async fn check_no_cycle(
@@ -139,12 +300,41 @@ impl Knowledge {
         categories_on(&**client, &scope, audience).await
     }
 
+    /// Every category and who may read it, for `core.knowledge.manage`.
+    pub async fn managed_categories(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<Vec<ManagedCategory>> {
+        let scope = self.fresh(client, scope, MANAGE).await?;
+        managed_on(client, &scope).await
+    }
+
     pub async fn preview_save_category(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         input: &CategoryInput,
     ) -> Result<Value> {
+        let checked = self.check_save(client, scope, input).await?;
+        Ok(json!({
+            "id": input.id,
+            "parent_id": input.parent_id,
+            "name": checked.name,
+            "position": input.position,
+            "readers": checked.readers,
+            "opened_to_all_staff": checked.effect.opened_to_all_staff,
+            "opened_to_customers": checked.effect.opened_to_customers,
+            "hidden_from_customers": checked.effect.hidden_from_customers,
+        }))
+    }
+
+    async fn check_save(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        input: &CategoryInput,
+    ) -> Result<CheckedSave> {
         let scope = self.fresh(client, scope, MANAGE).await?;
         let name = input.name.trim();
         if name.is_empty() || name.chars().count() > MAX_CATEGORY_NAME || name.contains('\0') {
@@ -169,12 +359,28 @@ impl Knowledge {
             }
         }
         check_no_cycle(client, scope.tenant(), input.id, input.parent_id).await?;
-        Ok(json!({
-            "id": input.id,
-            "parent_id": input.parent_id,
-            "name": name,
-            "position": input.position,
-        }))
+        let before = match input.id {
+            Some(id) => readers::readers_on(client, scope.tenant())
+                .await?
+                .remove(&id),
+            None => None,
+        };
+        let after = readers::check_change(client, &scope, before.as_ref(), &input.readers).await?;
+        let effect = match input.id {
+            Some(id) => {
+                let limited = readers::limited(client, scope.tenant()).await?;
+                let under = input.parent_id.is_some_and(|p| limited.contains(&p));
+                let change = (limited.contains(&id), after.is_some() || under);
+                effect_on(client, scope.tenant(), id, change).await?
+            }
+            None => ReadersEffect::default(),
+        };
+        Ok(CheckedSave {
+            name: name.to_owned(),
+            before,
+            readers: after,
+            effect,
+        })
     }
 
     pub async fn save_category(
@@ -182,21 +388,28 @@ impl Knowledge {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         input: &CategoryInput,
-    ) -> Result<Category> {
+    ) -> Result<SavedCategory> {
         if tx.context().tenant != scope.tenant() {
             return Err(Error::Forbidden);
         }
         let scope = self.fresh(tx.sql(), scope, MANAGE).await?;
         store::lock(tx.sql(), &scope).await?;
-        let _ = self.preview_save_category(tx.sql(), &scope, input).await?;
+        let checked = self.check_save(tx.sql(), &scope, input).await?;
         let tenant = scope.tenant();
-        let name = input.name.trim().to_owned();
+        let CheckedSave {
+            name,
+            before,
+            readers: after,
+            effect,
+        } = checked;
+        let limit = after.clone();
         let parent_id = input.parent_id;
         let position = input.position;
         let target_id = input.id;
         let expected_ver = input.version;
-        tx.mutate(move |sql| {
+        let category = tx.mutate(move |sql| {
             Box::pin(async move {
+                let who = |readers: &Option<CategoryReaders>| readers::audit(readers.as_ref());
                 if let Some(id) = target_id {
                     let row = sql
                         .query_opt(
@@ -224,13 +437,16 @@ impl Knowledge {
                         )
                         .await?;
                     let saved = decode_category(&updated);
+                    if before != after {
+                        readers::store_in(sql, tenant, id, after.as_ref()).await?;
+                    }
                     Ok((
                         saved.clone(),
                         vec![Change {
                             kind: CATEGORY_RECORD.into(),
                             id,
-                            old: json!({"name": old_name, "parent_id": old_parent, "position": old_pos, "version": cur_ver}),
-                            new: json!({"name": saved.name, "parent_id": saved.parent_id, "position": saved.position, "version": saved.version}),
+                            old: json!({"name": old_name, "parent_id": old_parent, "position": old_pos, "who_can_read": who(&before), "version": cur_ver}),
+                            new: json!({"name": saved.name, "parent_id": saved.parent_id, "position": saved.position, "who_can_read": who(&after), "version": saved.version}),
                         }],
                     ))
                 } else {
@@ -243,19 +459,33 @@ impl Knowledge {
                         )
                         .await?;
                     let saved = decode_category(&inserted);
+                    if after.is_some() {
+                        readers::store_in(sql, tenant, saved.id, after.as_ref()).await?;
+                    }
                     Ok((
                         saved.clone(),
                         vec![Change {
                             kind: CATEGORY_RECORD.into(),
                             id: saved.id,
                             old: json!({}),
-                            new: json!({"name": saved.name, "parent_id": saved.parent_id, "position": saved.position, "version": saved.version}),
+                            new: json!({"name": saved.name, "parent_id": saved.parent_id, "position": saved.position, "who_can_read": who(&after), "version": saved.version}),
                         }],
                     ))
                 }
             })
         })
-        .await
+        .await?;
+        let readable = !readers::closed(tx.sql(), &scope)
+            .await?
+            .contains(&category.id);
+        Ok(SavedCategory {
+            managed: ManagedCategory {
+                category,
+                readers: limit,
+                readable,
+            },
+            effect,
+        })
     }
 
     pub async fn preview_move_category(
@@ -280,13 +510,19 @@ impl Knowledge {
         if current != version {
             return Err(Error::stale(current));
         }
-        check_no_cycle(client, scope.tenant(), Some(id), parent_id).await?;
-        Ok(json!({
-            "id": id,
-            "name": name,
-            "parent_id": parent_id,
-            "position": position,
-        }))
+        self.preview_save_category(
+            client,
+            &scope,
+            &CategoryInput {
+                id: Some(id),
+                version: Some(version),
+                parent_id,
+                name,
+                position,
+                readers: ReadersChange::Keep,
+            },
+        )
+        .await
     }
 
     pub async fn move_category(
@@ -297,7 +533,7 @@ impl Knowledge {
         version: i64,
         parent_id: Option<i64>,
         position: i32,
-    ) -> Result<Category> {
+    ) -> Result<SavedCategory> {
         let scope_fresh = self.fresh(tx.sql(), scope, MANAGE).await?;
         let name: String = tx
             .sql()
@@ -317,6 +553,7 @@ impl Knowledge {
                 parent_id,
                 name,
                 position,
+                readers: ReadersChange::Keep,
             },
         )
         .await
@@ -329,10 +566,32 @@ impl Knowledge {
         id: i64,
         version: i64,
     ) -> Result<Value> {
+        let deletion = self.check_deletion(client, scope, id, version).await?;
+        Ok(json!({
+            "id": id,
+            "name": deletion.name,
+            "parent_id": deletion.parent_id,
+            "articles_move_to": deletion.moves_to,
+            "opened_to_all_staff": deletion.effect.opened_to_all_staff,
+            "opened_to_customers": deletion.effect.opened_to_customers,
+        }))
+    }
+
+    pub(crate) async fn check_deletion(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+        version: i64,
+    ) -> Result<Deletion> {
         let scope = self.fresh(client, scope, MANAGE).await?;
         let row = client
             .query_opt(
-                "SELECT name, parent_id, version FROM core_knowledge_categories WHERE tenant_id=$1 AND id=$2",
+                "SELECT c.name, c.parent_id, c.version, p.name \
+                 FROM core_knowledge_categories c \
+                 LEFT JOIN core_knowledge_categories p \
+                   ON p.tenant_id=c.tenant_id AND p.id=c.parent_id \
+                 WHERE c.tenant_id=$1 AND c.id=$2",
                 &[&scope.tenant(), &id],
             )
             .await?
@@ -341,11 +600,18 @@ impl Knowledge {
         if current != version {
             return Err(Error::stale(current));
         }
-        Ok(json!({
-            "id": id,
-            "name": row.get::<_, String>(0),
-            "parent_id": row.get::<_, Option<i64>>(1),
-        }))
+        let parent_id: Option<i64> = row.get(1);
+        let limited = readers::limited(client, scope.tenant()).await?;
+        let moves_to = parent_id.filter(|parent| limited.contains(parent));
+        let change = (limited.contains(&id), moves_to.is_some());
+        let effect = effect_on(client, scope.tenant(), id, change).await?;
+        Ok(Deletion {
+            name: row.get(0),
+            parent_id,
+            moves_to,
+            moves_to_name: moves_to.and_then(|_| row.get(3)),
+            effect,
+        })
     }
 
     pub async fn delete_category(
@@ -359,26 +625,17 @@ impl Knowledge {
             return Err(Error::Forbidden);
         }
         let scope = self.fresh(tx.sql(), scope, MANAGE).await?;
+        // The tenant lock holds every category still from this check to the end.
         store::lock(tx.sql(), &scope).await?;
+        let deletion = self.check_deletion(tx.sql(), &scope, id, version).await?;
         let tenant = scope.tenant();
+        let limit = readers::readers_on(tx.sql(), tenant).await?.remove(&id);
         tx.mutate(move |sql| {
             Box::pin(async move {
-                let row = sql
-                    .query_opt(
-                        "SELECT name, parent_id, version FROM core_knowledge_categories \
-                         WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
-                        &[&tenant, &id],
-                    )
-                    .await?
-                    .ok_or(Error::NotFound)?;
-                let cur_ver: i64 = row.get(2);
-                if cur_ver != version {
-                    return Err(Error::stale(cur_ver));
-                }
-                let old_name: String = row.get(0);
-                let old_parent: Option<i64> = row.get(1);
+                let (old_parent, moves_to) = (deletion.parent_id, deletion.moves_to);
                 // Re-parent direct children to the deleted category's parent and
-                // uncategorise revisions pointing at it so no article data is lost.
+                // uncategorise revisions pointing at it so no article data is
+                // lost; under a limit above, they move there and stay limited.
                 sql.execute(
                     "UPDATE core_knowledge_categories SET parent_id=$3, version=version+1 \
                      WHERE tenant_id=$1 AND parent_id=$2",
@@ -386,9 +643,9 @@ impl Knowledge {
                 )
                 .await?;
                 sql.execute(
-                    "UPDATE core_knowledge_revisions SET category_id=NULL \
+                    "UPDATE core_knowledge_revisions SET category_id=$3 \
                      WHERE tenant_id=$1 AND category_id=$2",
-                    &[&tenant, &id],
+                    &[&tenant, &id, &moves_to],
                 )
                 .await?;
                 sql.execute(
@@ -401,7 +658,7 @@ impl Knowledge {
                     vec![Change {
                         kind: CATEGORY_RECORD.into(),
                         id,
-                        old: json!({"name": old_name, "parent_id": old_parent, "version": cur_ver}),
+                        old: json!({"name": deletion.name, "parent_id": old_parent, "who_can_read": readers::audit(limit.as_ref()), "version": version}),
                         new: json!({}),
                     }],
                 ))

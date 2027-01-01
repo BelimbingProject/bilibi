@@ -200,7 +200,7 @@ impl ArticlePage {
             .await?;
         let clock = self.pages.clock(db, scope).await?;
 
-        let (view, active_rev, categories) = {
+        let (view, active_rev, categories, who_can_read) = {
             let client = db.get().await?;
             let fresh = self
                 .pages
@@ -227,7 +227,14 @@ impl ArticlePage {
                 .article_view_for_revision_on(&**client, &fresh, revision, false, &[])
                 .await?;
             let cats = crate::categories::categories_on(&**client, &fresh, "internal").await?;
-            (view, active_rev, cats)
+            let who = match view.revision.category_id {
+                Some(id) => {
+                    let limits = crate::readers::readers_on(&**client, fresh.tenant()).await?;
+                    crate::readers::who_can_read(id, &cats.iter().collect::<Vec<_>>(), &limits)
+                }
+                None => None,
+            };
+            (view, active_rev, cats, who)
         };
         let rev = &view.revision;
         self.shown = (rev.id, rev.version);
@@ -397,6 +404,7 @@ impl ArticlePage {
         parts.push(self.render_facts_card(
             rev,
             &categories,
+            who_can_read.as_deref(),
             &languages,
             &clock,
             &author_name,
@@ -508,6 +516,7 @@ impl ArticlePage {
         &self,
         rev: &Revision,
         categories: &[Category],
+        who_can_read: Option<&str>,
         languages: &[crate::Language],
         clock: &Clock,
         author_name: &str,
@@ -584,22 +593,35 @@ impl ArticlePage {
             });
         }
 
+        items.extend([Fact {
+            title: "Category",
+            id: "knowledge-fact-cell-category",
+            value: render(InlineChoice {
+                field: self
+                    .inline_field(rev, "category_id", "Category", &cat_val, editable)
+                    .allow_empty(),
+                display: Html::text(cat_label),
+                editor: render(
+                    Combobox::new("knowledge-edit-category", "category_id")
+                        .value(&cat_val)
+                        .options(cat_choices),
+                )?,
+            })?,
+        }]);
+        // A limit also keeps customers out, whatever the audience says.
+        if let Some(who) = who_can_read {
+            let who = if rev.audience == "external" {
+                format!("{who}. Customers cannot read this article.")
+            } else {
+                who.to_owned()
+            };
+            items.push(Fact {
+                title: "Who can read",
+                id: "knowledge-fact-cell-readers",
+                value: Html::text(&who),
+            });
+        }
         items.extend([
-            Fact {
-                title: "Category",
-                id: "knowledge-fact-cell-category",
-                value: render(InlineChoice {
-                    field: self
-                        .inline_field(rev, "category_id", "Category", &cat_val, editable)
-                        .allow_empty(),
-                    display: Html::text(cat_label),
-                    editor: render(
-                        Combobox::new("knowledge-edit-category", "category_id")
-                            .value(&cat_val)
-                            .options(cat_choices),
-                    )?,
-                })?,
-            },
             Fact {
                 title: "Summary",
                 id: "knowledge-fact-cell-summary",

@@ -6,7 +6,7 @@
 use crate::{
     categories::{self, Category},
     files::ArticleFile,
-    Knowledge, PORTAL_ENABLED, PORTAL_HOOKS, PORTAL_VIEW,
+    readers, Knowledge, PORTAL_ENABLED, PORTAL_HOOKS, PORTAL_VIEW,
 };
 use bilibi_authz::authorize_portal;
 use bilibi_database::{Change, Db, Error, Result};
@@ -276,6 +276,7 @@ impl Knowledge {
         if article_id <= 0 {
             return Err(Error::NotFound);
         }
+        let closed = readers::closed(client, fresh.scope()).await?;
         let row = client
             .query_opt(
                 "SELECT a.id, r.id, a.language, r.title, r.summary, r.body_markdown, \
@@ -287,8 +288,9 @@ impl Knowledge {
                    ON r.tenant_id=a.tenant_id AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
                  WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL \
                    AND r.status='published' AND r.audience='external' \
-                   AND (r.expires_at IS NULL OR r.expires_at > now())",
-                &[&fresh.scope().tenant(), &article_id],
+                   AND (r.expires_at IS NULL OR r.expires_at > now()) \
+                   AND (r.category_id = ANY($3)) IS NOT TRUE",
+                &[&fresh.scope().tenant(), &article_id, &closed],
             )
             .await?
             .ok_or(Error::NotFound)?;
@@ -325,6 +327,7 @@ impl Knowledge {
         let client = db.get().await?;
         let fresh = self.check_portal_access(&**client, portal).await?;
         let tenant = fresh.scope().tenant();
+        let closed = readers::closed(&**client, fresh.scope()).await?;
         let cats = categories::categories_on(&**client, fresh.scope(), "external").await?;
         let text = query.text.trim();
         let page = query.page.max(1);
@@ -371,6 +374,7 @@ impl Knowledge {
                    AND r.status='published' AND r.audience='external' \
                    AND (r.expires_at IS NULL OR r.expires_at > now()) \
                    AND ($2::bigint IS NULL OR r.category_id=$2) \
+                   AND (r.category_id = ANY($9)) IS NOT TRUE \
                    AND ($3::text IS NULL OR a.language=$3) \
                    AND ($4='' OR core_knowledge_search_terms('english', r.title, '', r.summary, r.body_markdown, '') \
                                 @@ websearch_to_tsquery('english', $4) \
@@ -379,7 +383,7 @@ impl Knowledge {
                                 @@ websearch_to_tsquery('simple', bilibi_searchable($4))) \
                  ORDER BY array_position($8::text[], a.language) NULLS LAST, r.useful_count DESC, r.published_at DESC, a.id DESC \
                  LIMIT $5 OFFSET $6",
-                &[&tenant, &query.category_id, &lang, &text, &size, &offset, &details, &preferred],
+                &[&tenant, &query.category_id, &lang, &text, &size, &offset, &details, &preferred, &closed],
             )
             .await?;
 
@@ -476,6 +480,7 @@ impl Knowledge {
     ) -> Result<Vec<(String, String)>> {
         let client = db.get().await?;
         let fresh = self.check_portal_access(&**client, portal).await?;
+        let closed = readers::closed(&**client, fresh.scope()).await?;
         let rows = client
             .query(
                 "SELECT DISTINCT a.language, COALESCE(l.name, a.language) \
@@ -487,8 +492,9 @@ impl Knowledge {
                  WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
                    AND r.status='published' AND r.audience='external' \
                    AND (r.expires_at IS NULL OR r.expires_at > now()) \
+                   AND (r.category_id = ANY($2)) IS NOT TRUE \
                  ORDER BY 1 ASC",
-                &[&fresh.scope().tenant()],
+                &[&fresh.scope().tenant(), &closed],
             )
             .await?;
         Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())

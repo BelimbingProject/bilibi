@@ -3,7 +3,8 @@
 //! publish in one write; when a rule is active, submissions route to policy
 //! seats and auto-publish on approval when `publish_on_approve` is `true`.
 use crate::{
-    publishing, store, workflow, Knowledge, Revision, APPROVE, AUTHOR, MANAGE, MODULE, VIEW,
+    publishing, readers, store, workflow, Knowledge, Revision, APPROVE, AUTHOR, MANAGE, MODULE,
+    VIEW,
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution as Registration, Provenance};
@@ -294,7 +295,7 @@ impl SubjectAdapter for ReviewSubject {
         &'a self,
         sql: &'a Transaction<'_>,
         scope: &'a Scope,
-        _: &'a Subject,
+        subject: &'a Subject,
         op: Operation,
     ) -> OwnerFuture<'a, ()> {
         Box::pin(async move {
@@ -308,7 +309,9 @@ impl SubjectAdapter for ReviewSubject {
             ) {
                 return Err(Error::Forbidden);
             }
-            bilibi_authz::authorize_key(sql, scope, VIEW).await
+            bilibi_authz::authorize_key(sql, scope, VIEW).await?;
+            let round = load_round(sql, scope.tenant(), subject.id).await?;
+            readers::require_revision(sql, scope, round.revision).await
         })
     }
 
@@ -359,7 +362,8 @@ impl Reviews {
         Ok(bilibi_authz::decide(sql, &candidate, VIEW).await?.allowed
             && bilibi_authz::decide(sql, &candidate, APPROVE)
                 .await?
-                .allowed)
+                .allowed
+            && readers::opens(sql, &candidate, round.revision).await?)
     }
 
     async fn open_round(

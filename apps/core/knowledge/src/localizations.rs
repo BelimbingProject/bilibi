@@ -1,8 +1,8 @@
 //! Configured workspace languages (`core_knowledge_languages`) and article
 //! translations (`parent_article_id`, `parent_number`).
 use crate::{
-    store, Knowledge, Revision, APPROVE, ARTICLE_RECORD, AUTHOR, LANGUAGE_RECORD, MANAGE,
-    REVISION_RECORD, VIEW,
+    links, readers, store, Knowledge, Revision, APPROVE, ARTICLE_RECORD, AUTHOR, LANGUAGE_RECORD,
+    MANAGE, REVISION_RECORD, VIEW,
 };
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
@@ -364,6 +364,8 @@ impl Knowledge {
         article_id: i64,
     ) -> Result<Localizations> {
         let scope = self.fresh(client, scope, VIEW).await?;
+        links::article_exists(client, &scope, article_id).await?;
+        let closed = readers::closed(client, &scope).await?;
         let root_id: i64 = client
             .query_opt(
                 "SELECT COALESCE(parent_article_id, id) FROM core_knowledge_articles \
@@ -373,6 +375,7 @@ impl Knowledge {
             .await?
             .map(|r| r.get(0))
             .ok_or(Error::NotFound)?;
+        // A source the reader may not open is left out, like a missing one.
         let root_row = client
             .query_opt(
                 "SELECT a.language, r.number, r.id, r.version, r.status = 'published' AND a.published_revision_id = r.id AND (r.expires_at IS NULL OR r.expires_at>now()) \
@@ -381,8 +384,9 @@ impl Knowledge {
                    ON r.tenant_id=a.tenant_id \
                   AND r.id=COALESCE(a.published_revision_id, a.active_revision_id) \
                   AND r.deleted_at IS NULL \
-                 WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL",
-                &[&scope.tenant(), &root_id],
+                 WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL \
+                   AND (r.category_id = ANY($3)) IS NOT TRUE",
+                &[&scope.tenant(), &root_id, &closed],
             )
             .await?;
         let source_language = root_row.as_ref().map(|row| row.get(0));
@@ -390,14 +394,18 @@ impl Knowledge {
         let source_published = root_row.as_ref().is_some_and(|row| row.get(4));
         let rows = client
             .query(
-                "SELECT a.id, a.language, COALESCE(a.parent_number, 1), r.title, r.status, r.number, r.id, r.version, r.certified_source_number \
+                &format!(
+                    "SELECT a.id, a.language, COALESCE(a.parent_number, 1), r.title, r.status, r.number, r.id, r.version, r.certified_source_number \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
-                  AND r.id=COALESCE(a.active_revision_id, a.published_revision_id) \
-                 WHERE a.tenant_id=$1 AND a.parent_article_id=$2 AND a.deleted_at IS NULL \
+                  AND r.id=({}) \
+                 WHERE a.tenant_id=$1 AND a.parent_article_id=$2 AND a.deleted_at IS NULL AND {} \
                  ORDER BY a.language ASC",
-                &[&scope.tenant(), &root_id],
+                    readers::current(3),
+                    readers::readable(3)
+                ),
+                &[&scope.tenant(), &root_id, &closed],
             )
             .await?;
         let items = rows
@@ -607,6 +615,11 @@ impl Knowledge {
     ) -> Result<(i64, Option<i32>, i32)> {
         let scope = self.fresh(client, scope, APPROVE).await?;
         bilibi_authz::authorize_key(client, &scope, VIEW).await?;
+        // Both the translation and its source must be open to the reviewer.
+        let shown = self.revision_on(client, &scope, article_id, None).await?;
+        if let Some(source) = shown.parent_article_id {
+            links::article_exists(client, &scope, source).await?;
+        }
         let row = client
             .query_opt(
                 "SELECT a.parent_article_id, tr.certified_source_number, pr.number, pr.id, pr.version, tr.id, tr.version \
@@ -626,7 +639,7 @@ impl Knowledge {
         if source_revision_id != row.get::<_, i64>(3) || source_version != row.get::<_, i64>(4) {
             return Err(Error::refused("Review the updated source article."));
         }
-        if translation != (row.get(5), row.get(6)) {
+        if translation != (row.get(5), row.get(6)) || shown.id != translation.0 {
             return Err(Error::refused("Review the updated translation."));
         }
         let parent_id: i64 = row.get(0);
@@ -694,14 +707,16 @@ impl Knowledge {
         let client = db.get().await?;
         let scope = self.fresh(&**client, scope, VIEW).await?;
         let cap = i64::try_from(limit.clamp(1, 100)).unwrap_or(50);
+        let closed = readers::closed(&**client, &scope).await?;
         let rows = client
             .query(
-                "SELECT a.id, a.language, r.title, r.status, \
+                &format!(
+                    "SELECT a.id, a.language, r.title, r.status, \
                         p.id, pr.title, pr.number, pr.id, pr.version, r.id, r.version \
                  FROM core_knowledge_articles a \
                  JOIN core_knowledge_revisions r \
                    ON r.tenant_id=a.tenant_id \
-                  AND r.id=COALESCE(a.active_revision_id, a.published_revision_id) \
+                  AND r.id=({}) \
                   AND r.deleted_at IS NULL \
                  JOIN core_knowledge_articles p \
                    ON p.tenant_id=a.tenant_id AND p.id=a.parent_article_id AND p.deleted_at IS NULL \
@@ -711,8 +726,12 @@ impl Knowledge {
                   AND pr.deleted_at IS NULL \
                  WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
                    AND r.certified_source_number IS DISTINCT FROM pr.number \
+                   AND (pr.category_id = ANY($3)) IS NOT TRUE AND {} \
                  ORDER BY a.updated_at DESC, a.id DESC LIMIT $2",
-                &[&scope.tenant(), &cap],
+                    readers::current(3),
+                    readers::readable(3)
+                ),
+                &[&scope.tenant(), &cap, &closed],
             )
             .await?;
         Ok(rows

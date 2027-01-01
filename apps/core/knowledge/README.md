@@ -25,16 +25,36 @@ Audiences form a three-rung visibility ladder (`internal`, `partner`, `external`
 - **`external`**: help articles visible to everyone signed in who may see the portal (`PortalScope` + `portal.knowledge.view`, while `knowledge.portal_enabled` is on), as well as staff and ticket suggestions.
 - **Imported-data mapping**: map legacy `service` articles to `audience = 'internal'` with `for_support = true`, and legacy `customer` articles to `audience = 'external'`.
 
+### Limiting a category to companies or roles
+
+A category is open to all staff with `core.knowledge.view` until a knowledge manager (`core.knowledge.manage`) chooses who can read it, in **Categories** on `/knowledge` or with `readers` on `core.knowledge.category.save`.
+
+| Question | Answer |
+| --- | --- |
+| Who can read a limited category | Staff who work in one of the chosen companies, or hold one of the chosen roles. One match is enough |
+| Categories below it | Follow the limit above, and may add their own |
+| Knowledge managers | See every category and its limit, and read the articles only when they are among the readers. They can add themselves |
+| Customers and bots | Read no limited category, whatever the audience says. Answers staff ask for with `audience: external` leave it out too |
+| A chosen company or role is deleted | The others stay. With none left nobody can read it, until a manager chooses again |
+| The category is deleted | Under a limited category, its articles move up to that one. Otherwise they become uncategorised and open to all staff, and the confirmation counts them |
+
+- **One rule:** the SQL function `core_knowledge_closed_categories` (migration 005) names the categories a reader may not open, and [`readers.rs`](src/readers.rs) puts it into every read: lists, articles, drafts, revisions, search, global search, Grid and reports, record panels, attachments (also when asked of Media), citations, suggestions, `ask`, unanswered questions, translations, reviews and customer Help. SQL that reads `core_knowledge_*` tables elsewhere must apply it as well.
+- **A closed article reads as missing,** so a refusal says nothing about it.
+- **Moving an article:** its published revision decides, so its older revisions follow it into a limited category. A draft in a limited category shows readers outside it the published text, and nobody can edit over a draft they cannot see.
+- **Writes need read access:** the same readers may create, edit, move, rate, link, translate or review articles there. Scheduled publishing is not a reader and continues.
+
+### Who reads what
+
 | Reader | Scope and capability | May read | Never sees |
 | --- | --- | --- | --- |
-| Staff and a staff person's AI | `Scope` + `core.knowledge.view` (`knowledge_editor`, `knowledge_publisher`, `tenant_owner`) | All published unexpired articles (`internal`, `partner`, `external`), drafts, revision history, passages, citations and gaps | Other tenants; restricted fields on linked records |
+| Staff and a staff person's AI | `Scope` + `core.knowledge.view` (`knowledge_editor`, `knowledge_publisher`, `tenant_owner`) | All published unexpired articles (`internal`, `partner`, `external`), drafts, revision history, passages, citations and gaps | [Categories limited to others](#limiting-a-category-to-companies-or-roles); other tenants; restricted fields on linked records |
 | Portal account | `PortalScope` + `portal.knowledge.view` (`portal_customer`, while `knowledge.portal_enabled` is on) | Current published, unexpired `external` articles and [eligible attachments](#importing-restricted-attachments), plus own usefulness vote | `internal` and `partner` articles, drafts, expired revisions, staff names, total vote/view counts, linked records |
 | Domain bot AI | System `Scope` + `core.knowledge.customer.view` only | Current published, unexpired `external` passages via `Knowledge::ask_customer` | `internal` and `partner` articles, drafts, revision history, or writes beyond `Knowledge::record_gap_in` |
 
 - `core.knowledge.author` (`knowledge_editor`, `tenant_owner`): create and edit drafts, auto-fork revisions, attach files, link records and create translations.
 - `core.knowledge.publish` (`knowledge_publisher`, `tenant_owner`): publish directly when no company approval rule is active, publish approved revisions, and execute scheduled due publication and expiry (`core-knowledge-publishing`).
 - `core.knowledge.approve` (`tenant_owner`): decide submitted reviews, unpublish live revisions and mark translations up to date.
-- `core.knowledge.manage` (`tenant_owner`): manage categories, templates, languages, approval rules, unlocked drafts authored by other staff, gap dismissal and tenant knowledge settings.
+- `core.knowledge.manage` (`tenant_owner`): manage categories and who can read them, templates, languages, approval rules, unlocked drafts authored by other staff, gap dismissal and tenant knowledge settings.
 
 ### Importing restricted attachments
 
@@ -59,6 +79,7 @@ The guard receives the caller’s proof client, fresh scope and resolved record 
 | `core.knowledge.file.read` | `core.knowledge.view` | Read a revision attachment allowed by Media up to 4 MiB (UTF-8 text or base64) |
 | `core.knowledge.gap.record` | `core.knowledge.view` | Record an unanswered question (`without_approval`, PII-scrubbed, deduplicated) |
 | `core.knowledge.gap.list` | `core.knowledge.view` | List unanswered questions ordered by `ask_count` |
+| `core.knowledge.category.save` | `core.knowledge.manage` | Save a category and who can read it (`readers`: company and role IDs, `null` for all staff, left out to keep it) |
 
 Staff answers link to the exact citation trace. Customer answers link to the signed-in Help article. Article reads return a URL for the exact revision.
 
@@ -109,4 +130,4 @@ Register a contribution only in an installed module that owns the corresponding 
 
 ## Proof
 
-From the Platform root, run `scripts/run-walkthroughs.sh knowledge`. The Knowledge walkthrough uses PostgreSQL 18 and Chromium. See the [walkthrough runner setup](../../../docs/runtime-parity.md#walkthroughs-in-ci).
+From the Platform root, run `scripts/run-walkthroughs.sh knowledge knowledge-category-readers`. The Knowledge walkthrough uses PostgreSQL 18 and Chromium. The [category readers walkthrough](examples/category-readers-walkthrough.rs) asks every read path for one limited article, as readers and as people outside. Add a new read path to its list. See the [walkthrough runner setup](../../../docs/runtime-parity.md#walkthroughs-in-ci).

@@ -7,7 +7,7 @@ use crate::{
     files::{self, StagedBatch},
     gaps, links,
     localizations::valid_code,
-    passages, store, templates,
+    passages, readers, store, templates,
     transitions::{self, SubmitReview},
     workflow, Draft, Knowledge, Reference, Revision, ARTICLE_RECORD, AUTHOR, MANAGE, PUBLISH,
     REVISION_RECORD,
@@ -65,9 +65,10 @@ pub struct SaveArticleInput {
     pub comment: Option<String>,
 }
 
+/// An author files an article only where they may read it afterwards.
 async fn check_category_exists(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     category_id: Option<i64>,
 ) -> Result<()> {
     let Some(cid) = category_id else {
@@ -76,10 +77,12 @@ async fn check_category_exists(
     if cid <= 0 {
         return Err(Error::refused("Choose an existing category."));
     }
+    let closed = readers::closed(client, scope).await?;
     let found = client
         .query_opt(
-            "SELECT 1 FROM core_knowledge_categories WHERE tenant_id=$1 AND id=$2",
-            &[&tenant, &cid],
+            "SELECT 1 FROM core_knowledge_categories \
+             WHERE tenant_id=$1 AND id=$2 AND NOT (id = ANY($3))",
+            &[&scope.tenant(), &cid, &closed],
         )
         .await?
         .is_some();
@@ -399,11 +402,11 @@ impl Knowledge {
             }
             None => store::base_language(client, scope.tenant()).await?,
         };
-        check_category_exists(client, scope.tenant(), cleaned.category_id).await?;
+        check_category_exists(client, &scope, cleaned.category_id).await?;
         let (checked_source, checked_links) =
             check_references(self, client, &scope, input.source.as_ref(), &input.links).await?;
         if let Some(gap_id) = input.closes_gap_id {
-            gaps::check_closes_gap(client, scope.tenant(), gap_id).await?;
+            gaps::check_closes_gap(client, &scope, gap_id).await?;
         }
         let target_status = if input.publish || input.submit_for_review {
             let candidate =
@@ -458,11 +461,11 @@ impl Knowledge {
             }
             None => store::base_language(tx.sql(), scope.tenant()).await?,
         };
-        check_category_exists(tx.sql(), scope.tenant(), cleaned.category_id).await?;
+        check_category_exists(tx.sql(), &scope, cleaned.category_id).await?;
         let (checked_source, checked_links) =
             check_references(self, tx.sql(), &scope, input.source.as_ref(), &input.links).await?;
         if let Some(gap_id) = input.closes_gap_id {
-            gaps::check_closes_gap(tx.sql(), scope.tenant(), gap_id).await?;
+            gaps::check_closes_gap(tx.sql(), &scope, gap_id).await?;
         }
 
         let (tenant, user) = (scope.tenant(), scope.user());
@@ -550,6 +553,7 @@ impl Knowledge {
             .revision_on(client, &scope, input.article_id, None)
             .await?;
         store::check_revision(&active, input.revision_id, input.version)?;
+        readers::check_no_hidden_draft(&active)?;
         if active.status == "in_review" {
             return Err(Error::refused(
                 "This revision is awaiting review. Recall or decide the review before editing.",
@@ -564,9 +568,9 @@ impl Knowledge {
             return Err(Error::Forbidden);
         }
         let merged = merge_draft_for_save(&active.draft, input)?;
-        check_category_exists(client, scope.tenant(), merged.category_id).await?;
+        check_category_exists(client, &scope, merged.category_id).await?;
         if let Some(gap_id) = input.closes_gap_id {
-            gaps::check_closes_gap(client, scope.tenant(), gap_id).await?;
+            gaps::check_closes_gap(client, &scope, gap_id).await?;
         }
         let target_status = if input.publish || input.submit_for_review {
             let candidate =
@@ -601,6 +605,7 @@ impl Knowledge {
             .revision_on(tx.sql(), &scope, input.article_id, None)
             .await?;
         store::check_revision(&active, input.revision_id, input.version)?;
+        readers::check_no_hidden_draft(&active)?;
         if active.status == "in_review" {
             return Err(Error::refused(
                 "This revision is awaiting review. Recall or decide the review before editing.",
@@ -615,9 +620,9 @@ impl Knowledge {
             return Err(Error::Forbidden);
         }
         let merged = merge_draft_for_save(&active.draft, input)?;
-        check_category_exists(tx.sql(), scope.tenant(), merged.category_id).await?;
+        check_category_exists(tx.sql(), &scope, merged.category_id).await?;
         if let Some(gap_id) = input.closes_gap_id {
-            gaps::check_closes_gap(tx.sql(), scope.tenant(), gap_id).await?;
+            gaps::check_closes_gap(tx.sql(), &scope, gap_id).await?;
         }
 
         let tenant = scope.tenant();

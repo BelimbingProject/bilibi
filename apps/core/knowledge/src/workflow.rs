@@ -2,8 +2,8 @@
 //! publication guarded by `optional_approval_submission_policy_on`, and
 //! synchronous publish-time passage indexing and gap resolution.
 use crate::{
-    approval, gaps, passages, publishing, store, Knowledge, Revision, APPROVE, ARTICLE_RECORD,
-    AUTHOR, MANAGE, MODULE, PUBLISH, REVISION_RECORD, VIEW,
+    approval, gaps, passages, publishing, readers, store, Knowledge, Revision, APPROVE,
+    ARTICLE_RECORD, AUTHOR, MANAGE, MODULE, PUBLISH, REVISION_RECORD, VIEW,
 };
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{
@@ -204,6 +204,7 @@ impl SubjectAdapter for RevisionOwner {
                 return Ok(());
             }
             bilibi_authz::authorize_key(tx, scope, VIEW).await?;
+            readers::require_revision(tx, scope, subject.id).await?;
             if matches!(
                 op,
                 Operation::Read | Operation::Transition | Operation::RecordInitial

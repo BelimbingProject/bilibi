@@ -1349,6 +1349,7 @@ dependencies = [
  "bilibi-authz",
  "bilibi-base",
  "bilibi-bulk-data",
+ "bilibi-company",
  "bilibi-core",
  "bilibi-database",
  "bilibi-database-pool",

@@ -7,8 +7,8 @@ use crate::{
         check_can_publish_or_submit_on, preview_publish_status, publish_or_submit_draft_in,
         CreateArticleInput,
     },
-    store, workflow, Draft, Knowledge, Reference, Revision, APPROVE, ARTICLE_RECORD, AUTHOR,
-    MANAGE, PUBLISH, REVISION_RECORD, VIEW,
+    readers, store, workflow, Draft, Knowledge, Reference, Revision, APPROVE, ARTICLE_RECORD,
+    AUTHOR, MANAGE, PUBLISH, REVISION_RECORD, VIEW,
 };
 use bilibi_authz::holds_proof;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
@@ -45,7 +45,7 @@ impl Knowledge {
                 return Err(Error::Conflict);
             }
             if rev.id != live {
-                rev = store::revision_by_id(client, scope.tenant(), live).await?;
+                rev = store::revision(client, scope, live).await?;
             }
             if rev.status != "published" {
                 return Err(Error::Conflict);
@@ -431,7 +431,7 @@ pub(crate) async fn submit_to_policy_in(
             owner,
             tx.sql(),
             scope,
-            req.before.author_id,
+            req.before,
             chosen,
             req.policy.allow_preparer,
         )
@@ -517,13 +517,14 @@ async fn check_chosen_reviewer(
     owner: &Knowledge,
     sql: &Transaction<'_>,
     scope: &Scope,
-    author: i64,
+    revision: &Revision,
     reviewer: i64,
     allow_preparer: bool,
 ) -> Result<()> {
     if reviewer <= 0 {
         return Err(Error::refused("Choose a valid reviewer account."));
     }
+    let author = revision.author_id;
     if !allow_preparer {
         const SAME_PERSON: &str =
             "Company review rules require a different person to approve your article.";
@@ -553,6 +554,11 @@ async fn check_chosen_reviewer(
     {
         return Err(Error::refused(
             "The chosen reviewer does not hold article approval access.",
+        ));
+    }
+    if !readers::opens(sql, &candidate, revision.id).await? {
+        return Err(Error::refused(
+            "The chosen reviewer may not read articles in this category.",
         ));
     }
     Ok(())

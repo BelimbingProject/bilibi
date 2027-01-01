@@ -4,6 +4,7 @@ use crate::{
     categories::CategoryInput,
     operations::{map_err, owner, run_read},
     operations_schemas::{optional_revision_id, parse_id_version, revision_json},
+    readers::ReadersChange,
     templates::TemplateInput,
     APPROVE, AUTHOR, MANAGE, MODULE, VIEW,
 };
@@ -11,7 +12,7 @@ use bilibi_agent_api::{
     invalid, Channels, Definitions, Handler, Operation, OperationClient, OperationFuture,
     ReadHandler, WriteHandler, DEFINITIONS,
 };
-use bilibi_database::MutationTransaction;
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -53,7 +54,17 @@ impl ReadHandler for AdminRead {
                 Self::CategoryList => {
                     let audience = input["audience"].as_str().unwrap_or("internal").to_owned();
                     run_read(client, |sql| async move {
-                        let fresh = owner()?.fresh(sql, scope, VIEW).await?;
+                        let knowledge = owner()?;
+                        // Managers also see the categories they may not read,
+                        // and who may, so that they can change it.
+                        if audience == "internal" {
+                            match knowledge.managed_categories(sql, scope).await {
+                                Ok(all) => return Ok(json!({"categories": all})),
+                                Err(Error::Forbidden) => {}
+                                Err(error) => return Err(map_err(error, "audience")),
+                            }
+                        }
+                        let fresh = knowledge.fresh(sql, scope, VIEW).await?;
                         let cats = crate::categories::categories_on(sql, &fresh, &audience)
                             .await
                             .map_err(|e| map_err(e, "audience"))?;
@@ -393,6 +404,33 @@ fn parse_category_input(input: &Value) -> bilibi_agent_api::Result<CategoryInput
         parent_id: input["parent_id"].as_i64(),
         name,
         position: i32::try_from(input["position"].as_i64().unwrap_or(0)).unwrap_or(0),
+        readers: parse_readers(input.get("readers"))?,
+    })
+}
+
+/// Left out keeps who can read as it is, `null` opens the category to all staff.
+fn parse_readers(readers: Option<&Value>) -> bilibi_agent_api::Result<ReadersChange> {
+    let Some(readers) = readers else {
+        return Ok(ReadersChange::Keep);
+    };
+    if readers.is_null() {
+        return Ok(ReadersChange::AllStaff);
+    }
+    let ids = |key: &str| -> bilibi_agent_api::Result<Vec<i64>> {
+        readers[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|id| {
+                id.as_i64()
+                    .filter(|id| *id > 0)
+                    .ok_or_else(|| invalid("readers", "must name companies and roles by their IDs"))
+            })
+            .collect()
+    };
+    Ok(ReadersChange::Only {
+        companies: ids("companies")?,
+        roles: ids("roles")?,
     })
 }
 
@@ -443,7 +481,16 @@ fn category_save_in() -> Value {
             "version": {"type": "integer"},
             "parent_id": {"type": "integer", "nullable": true},
             "name": {"type": "string", "maxLength": 120},
-            "position": {"type": "integer", "default": 0}
+            "position": {"type": "integer", "default": 0},
+            "readers": {
+                "type": "object",
+                "nullable": true,
+                "description": "Who can read the articles: staff who work in one of these companies or hold one of these roles. Null is all staff. Left out, it stays as it is. Categories below follow it.",
+                "properties": {
+                    "companies": {"type": "array", "items": {"type": "integer"}, "description": "Company IDs from core.company.list"},
+                    "roles": {"type": "array", "items": {"type": "integer"}, "description": "Role IDs from base.authz_agent.role.list"}
+                }
+            }
         }
     })
 }
@@ -551,10 +598,10 @@ inventory::submit! {
                 Operation { key: "core.knowledge.article.localize", title: "Translate a knowledge article", summary: "Create a draft translation of an article in another language.", keywords: KW, capability: AUTHOR, input: localize_in, output: obj_out, handler: Handler::SafeWrite(&AW_LOCALIZE), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.localization.list", title: "List article translations", summary: "List every translation of a knowledge article and whether each matches the latest source revision.", keywords: KW, capability: VIEW, input: article_id_in, output: obj_out, handler: Handler::Read(&AR_LOC_LIST), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.localization.mark_current", title: "Mark a translation up to date", summary: "Confirm that an article translation matches the latest revision of its source article.", keywords: KW, capability: APPROVE, input: mark_current_in, output: obj_out, handler: Handler::SafeWrite(&AW_MARK_CUR), channels: Channels::Every, step_up: &[] },
-                Operation { key: "core.knowledge.category.list", title: "List knowledge categories", summary: "List article categories in tree order with their published article counts.", keywords: KW, capability: VIEW, input: category_list_in, output: obj_out, handler: Handler::Read(&AR_CAT_LIST), channels: Channels::Every, step_up: &[] },
-                Operation { key: "core.knowledge.category.save", title: "Save a knowledge category", summary: "Create or rename a knowledge article category.", keywords: KW, capability: MANAGE, input: category_save_in, output: obj_out, handler: Handler::SafeWrite(&AW_CAT_SAVE), channels: Channels::Every, step_up: &[] },
+                Operation { key: "core.knowledge.category.list", title: "List knowledge categories", summary: "List article categories with their published article counts. Knowledge managers also see which companies and roles can read each one.", keywords: KW, capability: VIEW, input: category_list_in, output: obj_out, handler: Handler::Read(&AR_CAT_LIST), channels: Channels::Every, step_up: &[] },
+                Operation { key: "core.knowledge.category.save", title: "Save a knowledge category", summary: "Create or rename a knowledge article category, or choose which companies and roles can read its articles.", keywords: KW, capability: MANAGE, input: category_save_in, output: obj_out, handler: Handler::SafeWrite(&AW_CAT_SAVE), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.category.move", title: "Move a knowledge category", summary: "Change the parent category or display order of a knowledge category.", keywords: KW, capability: MANAGE, input: category_move_in, output: obj_out, handler: Handler::SafeWrite(&AW_CAT_MOVE), channels: Channels::Every, step_up: &[] },
-                Operation { key: "core.knowledge.category.delete", title: "Delete a knowledge category", summary: "Remove a knowledge category while keeping its articles and child categories.", keywords: KW, capability: MANAGE, input: category_del_in, output: obj_out, handler: Handler::SafeWrite(&AW_CAT_DEL), channels: Channels::Every, step_up: &[] },
+                Operation { key: "core.knowledge.category.delete", title: "Delete a knowledge category", summary: "Remove a knowledge category while keeping its articles and child categories. The preview counts articles that open to all staff.", keywords: KW, capability: MANAGE, input: category_del_in, output: obj_out, handler: Handler::SafeWrite(&AW_CAT_DEL), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.template.list", title: "List knowledge templates", summary: "List reusable Markdown templates for new knowledge articles.", keywords: KW, capability: VIEW, input: empty_in, output: obj_out, handler: Handler::Read(&AR_TPL_LIST), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.template.get", title: "Read a knowledge template", summary: "Read one knowledge article template and its Markdown body.", keywords: KW, capability: VIEW, input: template_get_in, output: obj_out, handler: Handler::Read(&AR_TPL_GET), channels: Channels::Every, step_up: &[] },
                 Operation { key: "core.knowledge.template.save", title: "Save a knowledge template", summary: "Create or update a reusable Markdown template for knowledge articles.", keywords: KW, capability: MANAGE, input: template_save_in, output: obj_out, handler: Handler::SafeWrite(&AW_TPL_SAVE), channels: Channels::Every, step_up: &[] },

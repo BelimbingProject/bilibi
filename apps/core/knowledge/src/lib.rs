@@ -24,6 +24,7 @@ mod portal;
 mod portal_web;
 mod publishing;
 mod ratings;
+mod readers;
 mod store;
 mod tags;
 mod templates;
@@ -35,7 +36,7 @@ use bilibi_search as _;
 
 pub use ask::{Answer, AskQuery, CustomerAskQuery, Passage, Unanswered};
 pub use authoring::{CreateArticleInput, SaveArticleInput, SectionPatch};
-pub use categories::{Category, CategoryInput};
+pub use categories::{Category, CategoryInput, ManagedCategory, ReadersEffect, SavedCategory};
 pub use citations::{Citation, Cited, CitedStatus, Traced};
 pub use files::ArticleFile;
 pub use gaps::{normalize_topic, scrub_pii, Gap, GapInput, GapPage, GapQuery};
@@ -46,6 +47,7 @@ pub use portal::{
     CustomerArticle, CustomerDiscovery, CustomerQuery, PortalHelpHook, PortalVisibilityHook,
 };
 pub use ratings::{RatingSummary, UsefulnessSummary};
+pub use readers::{CategoryReaders, Reader, ReadersChange};
 pub use store::{
     ArticleView, Discovery, Draft, Facets, Publication, Revision, Search, SelectedSection, TagFacet,
 };
@@ -182,6 +184,7 @@ inventory::submit! {
             "base/tenancy",
             "base/ui",
             "base/workflow",
+            "core/company",
             "core/portal",
         ],
         migrations: &[(
@@ -196,6 +199,9 @@ inventory::submit! {
         ),(
             "core-knowledge-004-staff-only-files",
             include_str!("../migrations/004-staff-only-files.sql"),
+        ),(
+            "core-knowledge-005-category-readers",
+            include_str!("../migrations/005-category-readers.sql"),
         )],
         services: &[
             Service {

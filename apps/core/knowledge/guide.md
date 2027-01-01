@@ -32,3 +32,13 @@ Pass `outline_only: true` or `sections: ["<slug>"]` to `core.knowledge.article.g
 Save, transition and delete require the revision ID and version from the same read. For unpublish, use the live revision. Returning an expired article to draft starts a new revision.
 
 {{contract:core.knowledge.article.save}}
+
+## 4. Limit who can read a category
+
+Call `core.knowledge.category.list`, then `core.knowledge.category.save` with the category's `category_id`, `version`, `name`, `parent_id` and `position`, and `readers: {"companies": [<company_id>], "roles": [<role_id>]}`. Staff who work in one of the companies or hold one of the roles can read it. `readers: null` opens it to all staff. Leave `readers` out to keep it. Needs `core.knowledge.manage`.
+
+- Categories below follow the limit above.
+- Customers read no limited category.
+- An article you cannot read answers as not found.
+
+{{contract:core.knowledge.category.save}}

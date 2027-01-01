@@ -1,9 +1,11 @@
 //! Module vocabulary, tenant settings, Grid tables, Base Records declarations
 //! and Bulk Data record-type contributions for `core/knowledge`.
 use crate::{
-    portal_web, web, APPROVE, ARTICLE_RECORD, AUTHOR, CUSTOMER_ASK, DEFAULT_FLOOR, MANAGE,
-    MAX_FLOOR, MIN_FLOOR, MODULE, PORTAL_ENABLED, PORTAL_VIEW, PUBLISH, PUBLISHING_PRINCIPAL,
-    RELEVANCE_FLOOR, VIEW,
+    portal_web,
+    readers::{self, grid_readable},
+    web, APPROVE, ARTICLE_RECORD, AUTHOR, CUSTOMER_ASK, DEFAULT_FLOOR, MANAGE, MAX_FLOOR,
+    MIN_FLOOR, MODULE, PORTAL_ENABLED, PORTAL_VIEW, PUBLISH, PUBLISHING_PRINCIPAL, RELEVANCE_FLOOR,
+    VIEW,
 };
 use bilibi_authz::{
     authorize_proof, holds_proof, CapabilityDefinition as C, RoleDefinition,
@@ -154,7 +156,7 @@ static GRID: GridContribution = GridContribution {
             "Knowledge articles",
             VIEW,
             Source::tenant(
-                "SELECT a.id, a.author_id, a.language, a.parent_article_id, a.parent_number, \
+                concat!("SELECT a.id, a.author_id, a.language, a.parent_article_id, a.parent_number, \
                  a.source_kind, a.source_id, r.id AS revision_id, r.number, r.title, r.summary, \
                  r.audience, r.for_support, r.status, r.category_id, r.verified_at, r.review_due_on, \
                  r.published_at, r.useful_count, r.not_useful_count, r.view_count, r.version, \
@@ -164,7 +166,7 @@ static GRID: GridContribution = GridContribution {
                    ON r.tenant_id = a.tenant_id \
                   AND r.id = COALESCE(a.published_revision_id, a.active_revision_id) \
                   AND r.deleted_at IS NULL \
-                 WHERE a.tenant_id = $1 AND a.deleted_at IS NULL",
+                 WHERE a.tenant_id = $1 AND a.deleted_at IS NULL AND ", grid_readable!()),
             ),
             "id",
             &[
@@ -204,11 +206,14 @@ static GRID: GridContribution = GridContribution {
             "Knowledge article links",
             VIEW,
             Source::tenant(
-                "SELECT l.id, l.article_id, l.record_kind, l.record_id, l.linked_by, l.linked_at \
+                concat!("SELECT l.id, l.article_id, l.record_kind, l.record_id, l.linked_by, l.linked_at \
                  FROM core_knowledge_links l \
                  JOIN core_knowledge_articles a \
                    ON a.tenant_id = l.tenant_id AND a.id = l.article_id AND a.deleted_at IS NULL \
-                 WHERE l.tenant_id = $1",
+                 JOIN core_knowledge_revisions r \
+                   ON r.tenant_id = a.tenant_id \
+                  AND r.id = COALESCE(a.published_revision_id, a.active_revision_id) \
+                 WHERE l.tenant_id = $1 AND ", grid_readable!()),
             ),
             "id",
             &[
@@ -238,11 +243,16 @@ impl RecordOwner for ArticleRecords {
             let Ok(article_id) = id.parse::<i64>().ok().filter(|n| *n > 0).ok_or(()) else {
                 return Ok(RecordAccess::NotFound);
             };
+            // A limited article reads as missing, so its number tells nothing.
+            let closed = readers::closed(client, scope).await?;
             let exists = client
                 .query_opt(
-                    "SELECT 1 FROM core_knowledge_articles \
-                     WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-                    &[&scope.tenant(), &article_id],
+                    &format!(
+                        "SELECT 1 FROM core_knowledge_articles a \
+                         WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL AND {}",
+                        readers::article_open(3)
+                    ),
+                    &[&scope.tenant(), &article_id, &closed],
                 )
                 .await?
                 .is_some();
@@ -274,11 +284,15 @@ impl RecordOwner for ArticleRecords {
             if parsed.is_empty() || !holds_proof(client, scope, VIEW).await? {
                 return Ok(BTreeSet::new());
             }
+            let closed = readers::closed(client, scope).await?;
             let rows = client
                 .query(
-                    "SELECT id::text FROM core_knowledge_articles \
-                     WHERE tenant_id=$1 AND id=ANY($2) AND deleted_at IS NULL",
-                    &[&scope.tenant(), &parsed],
+                    &format!(
+                        "SELECT a.id::text FROM core_knowledge_articles a \
+                         WHERE a.tenant_id=$1 AND a.id=ANY($2) AND a.deleted_at IS NULL AND {}",
+                        readers::article_open(3)
+                    ),
+                    &[&scope.tenant(), &parsed, &closed],
                 )
                 .await?;
             Ok(rows.into_iter().map(|r| r.get(0)).collect())

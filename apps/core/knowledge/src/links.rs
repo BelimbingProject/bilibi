@@ -1,7 +1,7 @@
 //! Generic cross-module related-record links (`core_knowledge_links`) via
 //! `base/records`. Links help staff find articles from related work without
 //! widening article access.
-use crate::{store, Knowledge, Reference, Revision, AUTHOR, LINK_RECORD, VIEW};
+use crate::{readers, store, Knowledge, Reference, Revision, AUTHOR, LINK_RECORD, VIEW};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 use serde::{Deserialize, Serialize};
@@ -28,18 +28,24 @@ pub enum UnlinkTarget {
     Record(Reference),
 }
 
+/// Refuses an article `scope` may not read as it refuses a missing one.
 pub(crate) async fn article_exists(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     article_id: i64,
 ) -> Result<()> {
     if article_id <= 0 {
         return Err(Error::NotFound);
     }
+    let closed = readers::closed(client, scope).await?;
     client
         .query_opt(
-            "SELECT 1 FROM core_knowledge_articles WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-            &[&tenant, &article_id],
+            &format!(
+                "SELECT 1 FROM core_knowledge_articles a \
+                 WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL AND {}",
+                readers::article_open(3)
+            ),
+            &[&scope.tenant(), &article_id, &closed],
         )
         .await?
         .map(|_| ())
@@ -83,17 +89,17 @@ pub(crate) async fn insert_links_in(
 
 pub(crate) async fn list_for_article_on(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     article_id: i64,
 ) -> Result<Vec<RelatedLink>> {
-    article_exists(client, tenant, article_id).await?;
+    article_exists(client, scope, article_id).await?;
     Ok(client
         .query(
             "SELECT id, article_id, record_kind, record_id, linked_by, to_json(linked_at)#>>'{}' \
              FROM core_knowledge_links \
              WHERE tenant_id=$1 AND article_id=$2 \
              ORDER BY id DESC LIMIT 100",
-            &[&tenant, &article_id],
+            &[&scope.tenant(), &article_id],
         )
         .await?
         .into_iter()
@@ -148,7 +154,7 @@ impl Knowledge {
         target: &Reference,
     ) -> Result<Value> {
         let scope = self.fresh(client, scope, AUTHOR).await?;
-        article_exists(client, scope.tenant(), article_id).await?;
+        article_exists(client, &scope, article_id).await?;
         let checked = self.check_link_target(client, &scope, target).await?;
         let already = client
             .query_opt(
@@ -177,7 +183,7 @@ impl Knowledge {
         }
         let scope = self.fresh(tx.sql(), scope, AUTHOR).await?;
         store::lock(tx.sql(), &scope).await?;
-        article_exists(tx.sql(), scope.tenant(), article_id).await?;
+        article_exists(tx.sql(), &scope, article_id).await?;
         let checked = self.check_link_target(tx.sql(), &scope, target).await?;
         let (tenant, user) = (scope.tenant(), scope.user());
         let target_ref = checked.clone();
@@ -241,7 +247,7 @@ impl Knowledge {
     ) -> Result<RelatedLink> {
         let scope = self.fresh(client, scope, AUTHOR).await?;
         bilibi_authz::authorize_key(client, &scope, VIEW).await?;
-        article_exists(client, scope.tenant(), article_id).await?;
+        article_exists(client, &scope, article_id).await?;
         let (link_id, kind, record_id) = match target {
             UnlinkTarget::LinkId(id) => (Some(id), None, None),
             UnlinkTarget::Record(record) => {
@@ -336,7 +342,7 @@ impl Knowledge {
         article_id: i64,
     ) -> Result<Vec<RelatedLink>> {
         let scope = self.fresh(client, scope, VIEW).await?;
-        let all = list_for_article_on(client, scope.tenant(), article_id).await?;
+        let all = list_for_article_on(client, &scope, article_id).await?;
         if all.is_empty() {
             return Ok(all);
         }
@@ -400,12 +406,13 @@ impl Knowledge {
         else {
             return Err(Error::NotFound);
         };
+        let closed = readers::closed(tx, &scope).await?;
         let (tenant, kind, survivor) = matched.parameters();
         let subquery = matched.sql();
         let sql = format!(
             "WITH targets AS ({subquery}),
                   revisions AS ({select_revision} WHERE r.tenant_id=$1
-                     AND a.deleted_at IS NULL AND r.deleted_at IS NULL AND r.id=a.active_revision_id)
+                     AND a.deleted_at IS NULL AND r.deleted_at IS NULL AND r.id=({current}) AND {readable})
              SELECT * FROM (
                SELECT revisions.*,
                  COALESCE(($1, source_kind, source_id) IN (SELECT * FROM targets), false) AS origin,
@@ -420,9 +427,11 @@ impl Knowledge {
              WHERE origin OR link_id IS NOT NULL
              ORDER BY article_id DESC LIMIT 50",
             select_revision = store::SELECT_REVISION,
+            current = readers::current(4),
+            readable = readers::readable(4),
         );
         let rows = tx
-            .query(&sql, &[&tenant, &kind, &survivor])
+            .query(&sql, &[&tenant, &kind, &survivor, &closed])
             .await?
             .into_iter()
             .map(|row| RecordArticle {

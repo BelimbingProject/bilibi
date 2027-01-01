@@ -1,7 +1,7 @@
 //! Synchronous passage Q&A (`ask`, `ask_customer`).
 use crate::{
-    citations::Citation, gaps, localizations::valid_code, passages, store, Category, Knowledge,
-    AUDIENCES, CUSTOMER_ASK, DEFAULT_FLOOR, DEFAULT_PASSAGES, MAX_FLOOR, MAX_PASSAGES,
+    citations::Citation, gaps, localizations::valid_code, passages, readers, store, Category,
+    Knowledge, AUDIENCES, CUSTOMER_ASK, DEFAULT_FLOOR, DEFAULT_PASSAGES, MAX_FLOOR, MAX_PASSAGES,
     MAX_QUESTION_TEXT, MIN_FLOOR, PER_ARTICLE_PASSAGES, RELEVANCE_FLOOR, VIEW,
 };
 use bilibi_database::{Db, Error, Result};
@@ -200,6 +200,7 @@ struct PassageFilter<'a> {
     for_support: Option<bool>,
     language: Option<&'a str>,
     categories: Option<&'a [i64]>,
+    closed: &'a [i64],
 }
 
 impl Knowledge {
@@ -311,10 +312,11 @@ impl Knowledge {
             .get(client, scope, SettingTarget::Tenant, RELEVANCE_FLOOR)
             .await?;
         let floor = floor_of(&saved_floor.value).max(query.floor.unwrap_or(MIN_FLOOR));
+        let closed = readers::closed_for(client, scope, &query.audience).await?;
         let first = self
             .ask_in_language(
                 client,
-                scope.tenant(),
+                (scope.tenant(), &closed),
                 query,
                 query.language.as_deref(),
                 categories,
@@ -329,7 +331,7 @@ impl Knowledge {
         match self
             .ask_in_language(
                 client,
-                scope.tenant(),
+                (scope.tenant(), &closed),
                 query,
                 Some(base_lang),
                 categories,
@@ -355,7 +357,7 @@ impl Knowledge {
     async fn ask_in_language(
         &self,
         client: &(impl GenericClient + Sync),
-        tenant: i64,
+        (tenant, closed): (i64, &[i64]),
         query: &AskQuery,
         language: Option<&str>,
         categories: Option<&[i64]>,
@@ -364,7 +366,7 @@ impl Knowledge {
         let text = query.text.trim();
         let configs = match language {
             Some(code) => {
-                let mut found = active_configs(client, tenant, Some(code)).await?;
+                let mut found = active_configs(client, (tenant, closed), Some(code)).await?;
                 if found.is_empty() {
                     found.push(passages::resolved_tsconfig(client, code).await?);
                 }
@@ -379,7 +381,7 @@ impl Knowledge {
                         gap_topic: String::new(),
                     });
                 }
-                let mut found = active_configs(client, tenant, None).await?;
+                let mut found = active_configs(client, (tenant, closed), None).await?;
                 if found.is_empty() {
                     found.push("english".into());
                 }
@@ -403,6 +405,7 @@ impl Knowledge {
                 for_support: query.for_support,
                 language,
                 categories,
+                closed,
             };
             for item in search_passages(client, &filter).await? {
                 candidates.push((item, words.len()));
@@ -487,7 +490,7 @@ async fn lexemes(
 
 async fn active_configs(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    (tenant, closed): (i64, &[i64]),
     language: Option<&str>,
 ) -> Result<Vec<String>> {
     Ok(client
@@ -499,8 +502,9 @@ async fn active_configs(
              WHERE p.tenant_id=$1 AND a.deleted_at IS NULL AND r.deleted_at IS NULL \
                AND r.status='published' AND (r.expires_at IS NULL OR r.expires_at > now()) \
                AND ($2::text IS NULL OR a.language=$2) \
+               AND (r.category_id = ANY($3)) IS NOT TRUE \
              ORDER BY 1",
-            &[&tenant, &language],
+            &[&tenant, &language, &closed],
         )
         .await?
         .iter()
@@ -536,6 +540,7 @@ async fn search_passages(
                AND ($4='internal' OR r.audience='external' OR ($4='partner' AND r.audience='partner')) \
                AND ($5::text IS NULL OR a.language=$5) \
                AND ($6::bigint[] IS NULL OR r.category_id = ANY($6)) \
+               AND (r.category_id = ANY($10)) IS NOT TRUE \
                AND p.tsconfig=$7 AND p.search_vector @@ $3::text::tsquery \
                AND ($9::boolean IS NULL OR (CASE WHEN $9 THEN (r.for_support OR r.audience='external') ELSE NOT r.for_support END)) \
              ORDER BY 16 DESC, 17 DESC, a.id, p.position LIMIT $8",
@@ -549,6 +554,7 @@ async fn search_passages(
                 &filter.config,
                 &CANDIDATE_CAP,
                 &filter.for_support,
+                &filter.closed,
             ],
         )
         .await?;

@@ -350,8 +350,14 @@ impl KnowledgeIndex {
                 can_publish,
             )?);
         }
-        if let Some(cat_modal) = &self.category_modal {
-            body.push(&render_category_modal(cat_modal, &categories)?);
+        if let Some(cat_modal) = self.category_modal.as_ref().filter(|_| can_manage) {
+            let client = db.get().await?;
+            let knowledge = &self.pages.knowledge;
+            body.push(&render_category_modal(
+                cat_modal,
+                &knowledge.managed_categories(&**client, scope).await?,
+                &knowledge.reader_choices(&**client, scope).await?,
+            )?);
         }
         if let Some(tpl_modal) = &self.tabs_state.template_modal {
             body.push(&TemplateModal::render(tpl_modal)?);
@@ -645,7 +651,7 @@ impl KnowledgeIndex {
                     .knowledge
                     .fresh(&**client, scope, crate::AUTHOR)
                     .await?;
-                match crate::gaps::check_closes_gap(&**client, fresh.tenant(), gap_id).await {
+                match crate::gaps::check_closes_gap(&**client, &fresh, gap_id).await {
                     Ok(gap) => {
                         self.uploads.clear(super::UPLOAD_FILES);
                         self.create_modal = Some(NewArticleModal::for_gap(&gap));

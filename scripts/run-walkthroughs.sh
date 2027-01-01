@@ -265,6 +265,7 @@ WALKTHROUGHS=(
   'core|geonames-import|apps/core/geonames|geonames-import-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-;postcodes'
   'core|geonames-parity|apps/core/geonames|geonames-parity-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes GEONAMES_CACHE_DIR=@/geonames-cache|-'
   'core|knowledge|apps/core/knowledge|knowledge-walkthrough|none|BILIBI_KNOWLEDGE_WALKTHROUGH=disposable BILIBI_KNOWLEDGE_WALKTHROUGH_ROOT=@/knowledge BILIBI_KNOWLEDGE_WALKTHROUGH_CHROMIUM=@chromium|seed;-'
+  'core|knowledge-category-readers|apps/core/knowledge|category-readers-walkthrough|none|BILIBI_CATEGORY_READERS_WALKTHROUGH=disposable BILIBI_CATEGORY_READERS_WALKTHROUGH_ROOT=@/knowledge-readers|seed;-'
   'core|party-contact|apps/core/party|contact-contract|none||-'
   'core|person|apps/core/person|person-walkthrough|migrate|BILIBI_PERSON_DEMO=disposable|-'
   'core|person-party-identities|apps/core/person|party-identities|none|BILIBI_PARTY_PROOF=disposable|-'
