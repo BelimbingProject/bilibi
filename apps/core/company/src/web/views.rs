@@ -136,16 +136,16 @@ fn relationship_cell(standing: &crate::Standing) -> Result<Html> {
     }
     Ok(status_badges(&badges))
 }
+fn status_kind(status: &str) -> BadgeKind {
+    match status {
+        "active" => BadgeKind::Success,
+        "pending" => BadgeKind::Warning,
+        "suspended" => BadgeKind::Danger,
+        _ => BadgeKind::Neutral,
+    }
+}
 pub(super) fn badge(status: &str) -> Result<Html> {
-    render(&Badge::status(
-        match status {
-            "active" => BadgeKind::Success,
-            "pending" => BadgeKind::Warning,
-            "suspended" => BadgeKind::Danger,
-            _ => BadgeKind::Neutral,
-        },
-        status,
-    ))
+    render(&Badge::status(status_kind(status), status))
 }
 pub(super) fn page(id: &str, variant: PageVariant, body: Html) -> Result<String> {
     Page {
@@ -257,17 +257,7 @@ pub(super) async fn list(
         subtitle: "",
         actions,
     })?;
-    let placeholder = if extension_fields.masked.contains("email")
-        && extension_fields.masked.contains("jurisdiction")
-    {
-        "Search by name, code, or legal name…"
-    } else if extension_fields.masked.contains("email") {
-        "Search by name, code, legal name, or jurisdiction…"
-    } else if extension_fields.masked.contains("jurisdiction") {
-        "Search by name, code, legal name, or email…"
-    } else {
-        "Search by name, code, legal name, email, or jurisdiction…"
-    };
+    let placeholder = "Search by name or code…";
     let own_value = match params.own {
         Some(true) => "own",
         Some(false) => "other",
@@ -368,7 +358,6 @@ pub(super) async fn list(
                 text: &company.code,
             })?,
         );
-        row.slots.insert("status".into(), badge(&company.status)?);
         if let Some(standing) = data
             .standing
             .as_ref()
@@ -384,7 +373,15 @@ pub(super) async fn list(
                 empty: "—",
             })?,
         );
-        if let Some(fact) = facts.iter().find(|r| r.get::<_, i64>(0) == company.id) {
+        let fact = facts.iter().find(|r| r.get::<_, i64>(0) == company.id);
+        let primary = fact.is_some_and(|r| r.get::<_, bool>(2));
+        let mut status_cell = vec![(status_kind(&company.status), company.status.as_str())];
+        if primary {
+            status_cell.push((BadgeKind::Neutral, "Primary"));
+        }
+        row.slots
+            .insert("status".into(), bilibi_ui::status_badges(&status_cell));
+        if let Some(fact) = fact {
             row.slots.insert(
                 "parent_name".into(),
                 render(&ReadValue {
@@ -392,14 +389,6 @@ pub(super) async fn list(
                     empty: "None",
                 })?,
             );
-            if fact.get::<_, bool>(2) {
-                row.actions = render(&Badge {
-                    kind: BadgeKind::Neutral,
-                    dot: false,
-                    class: "",
-                    body: Html::text("Primary"),
-                })?;
-            }
         }
         if !add_to.is_empty() {
             row.record = Some(("company".into(), id.clone()));
