@@ -986,6 +986,7 @@
       this.navVisitKey = this.currentNavVisitKey();
       this.pinnedEntries = this.readRenderedPins();
       this.pinning = false;
+      this.navPinMode = false;
       this.drawerOpen = false;
       this.lastFocus = null;
       this.dragging = false;
@@ -1236,6 +1237,7 @@
     closeDrawer() {
       if (this.desktop() || !this.drawerOpen) return;
       this.controls?.closeAll();
+      this.navPinMode = false;
       this.drawerOpen = false;
       this.apply();
       const restore = this.lastFocus || this.toggle;
@@ -1247,6 +1249,7 @@
       this.setPinnedMenu(false);
       if (this.desktop()) {
         this.drawerOpen = false;
+        this.navPinMode = false;
         this.lastFocus = null;
       }
       this.controls?.closeAll();
@@ -1305,6 +1308,13 @@
       if (move && this.root.contains(move)) {
         event.preventDefault();
         this.movePinnedItem(move.dataset.navMove, Number(move.dataset.navMoveBy));
+        return;
+      }
+      const pinToggle = event.target.closest('[data-nav-pin-toggle]');
+      if (pinToggle && this.sidebar?.contains(pinToggle)) {
+        event.preventDefault();
+        this.navPinMode = !this.navPinMode;
+        this.applyNavPinMode();
         return;
       }
       const pin = event.target.closest('[data-nav-pin]');
@@ -1938,6 +1948,21 @@
       (nodes[0] || this.sidebar)?.focus?.();
     },
 
+    applyNavPinMode() {
+      const hasPinnable = Boolean(this.sidebar?.querySelector('[data-nav-pin]'));
+      const available = !this.impersonating && hasPinnable;
+      if (!available && this.navPinMode) this.navPinMode = false;
+      const active = this.navPinMode ? 'true' : 'false';
+      if (this.sidebar && this.sidebar.dataset.navPinMode !== active) {
+        this.sidebar.dataset.navPinMode = active;
+      }
+      const toggle = this.sidebar?.querySelector('#app-sidebar-pin-toggle');
+      if (toggle) {
+        if (toggle.hidden !== !available) toggle.hidden = !available;
+        if (toggle.getAttribute('aria-pressed') !== active) toggle.setAttribute('aria-pressed', active);
+      }
+    },
+
     apply() {
       const desktop = this.desktop();
       const open = desktop ? !this.hidden : this.drawerOpen;
@@ -1971,6 +1996,7 @@
         this.backdrop.style.pointerEvents = drawerOpen ? 'auto' : 'none';
       }
       this.applyNavBranches();
+      this.applyNavPinMode();
       this.renderPinnedItems();
     },
   };

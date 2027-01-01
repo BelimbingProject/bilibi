@@ -218,6 +218,11 @@ impl Browser {
 
     /// Draws the page as a touch screen does: a coarse pointer, 1280 px wide.
     async fn touch(&mut self, on: bool) -> Result<()> {
+        self.touch_at(on, 1280).await
+    }
+
+    /// Draws the page as a touch screen at `width` CSS pixels.
+    async fn touch_at(&mut self, on: bool, width: u32) -> Result<()> {
         self.call(
             "Emulation.setTouchEmulationEnabled",
             if on {
@@ -228,7 +233,7 @@ impl Browser {
         )
         .await?;
         if on {
-            let metrics = json!({"width":1280,"height":900,"deviceScaleFactor":1,"mobile":true});
+            let metrics = json!({"width":width,"height":900,"deviceScaleFactor":1,"mobile":true});
             self.call("Emulation.setDeviceMetricsOverride", metrics)
                 .await?;
         } else {
@@ -681,7 +686,9 @@ async fn drive(browser: &mut Browser, run: &mut Run, host: &str) -> Result<()> {
     println!("== the sidebar keeps its compact pitch");
     check_menu_pitch(browser, run, host).await?;
     println!("== a closed sidebar section reopens for the current page");
-    check_active_branch_expansion(browser, run, host).await
+    check_active_branch_expansion(browser, run, host).await?;
+    println!("== phone side menu aligns nested groups and hides pin clutter");
+    check_phone_menu_nesting_and_pins(browser, run).await
 }
 
 /// Signs in as the fixture administrator (whose menu contains nested sections
@@ -843,6 +850,162 @@ async fn check_active_branch_expansion(
             && reloaded["visible"] == json!(true),
         &reloaded,
     );
+    browser.width(None).await
+}
+
+/// Checks that on a phone (390 px and 360 px, coarse pointer) routable groups
+/// such as Companies align with their siblings, their children indent deeper,
+/// three-level nesting steps cleanly at each level, and unpinned rows hide
+/// their pin buttons until Pin pages is toggled on (while desktop stays clean).
+async fn check_phone_menu_nesting_and_pins(browser: &mut Browser, run: &mut Run) -> Result<()> {
+    browser.width(Some(1280)).await?;
+    let desktop_toggle = browser
+        .read("Boolean(document.querySelector('#app-sidebar-pin-toggle')?.offsetParent)")
+        .await;
+    run.expect(
+        "on desktop with a mouse, Pin pages toggle stays hidden",
+        desktop_toggle == json!(false),
+        &desktop_toggle,
+    );
+
+    for width in [390u32, 360u32] {
+        browser.touch_at(true, width).await?;
+        browser
+            .read(
+                "if (document.querySelector('#app-shell')?.dataset.sidebarOpen !== 'true') {\
+                    document.querySelector('#app-sidebar-toggle')?.click();\
+                 }\
+                 for (const id of ['core', 'admin.company', 'admin', 'admin.security', 'admin.authz']) {\
+                    const branch = document.querySelector(`#app-nav [data-nav-branch=\"${id}\"]`);\
+                    if (branch && branch.dataset.navExpanded !== 'true') {\
+                        branch.querySelector(':scope > .app-nav-parent [data-nav-toggle]')?.click();\
+                    }\
+                 }",
+            )
+            .await;
+        browser.drawn().await?;
+        let layout = browser
+            .read(
+                "(() => {\
+                    const left = (sel) => document.querySelector(sel)?.getBoundingClientRect().left ?? null;\
+                    const toggle = document.querySelector('#nav-toggle-admin-company')?.getBoundingClientRect();\
+                    const compLabel = document.querySelector('#nav-admin-company .app-nav-label')?.getBoundingClientRect();\
+                    const pinToggle = document.querySelector('#app-sidebar-pin-toggle')?.getBoundingClientRect();\
+                    const unpinnedVisible = Array.from(document.querySelectorAll('#app-nav .app-nav-pin'))\
+                        .filter((btn) => btn.dataset.pinned !== 'true' && btn.offsetParent).length;\
+                    return {\
+                        core: left('#nav-toggle-core .app-nav-label'),\
+                        companies: compLabel?.left ?? null,\
+                        companiesRight: compLabel?.right ?? null,\
+                        contacts: left('#nav-admin-contacts .app-nav-label'),\
+                        deptTypes: left('#nav-admin-company-department-type .app-nav-label'),\
+                        admin: left('#nav-toggle-admin .app-nav-label'),\
+                        security: left('#nav-toggle-admin-security .app-nav-label'),\
+                        access: left('#nav-toggle-admin-authz .app-nav-label'),\
+                        roles: left('#nav-admin-authz-role .app-nav-label'),\
+                        toggleLeft: toggle?.left ?? null,\
+                        toggleW: toggle?.width ?? 0,\
+                        toggleH: toggle?.height ?? 0,\
+                        pinToggleH: pinToggle?.height ?? 0,\
+                        unpinnedVisible,\
+                    };\
+                })()",
+            )
+            .await;
+        let num = |key: &str| layout[key].as_f64();
+        let aligned = match (num("companies"), num("contacts")) {
+            (Some(c), Some(s)) => (c - s).abs() <= 1.0,
+            _ => false,
+        };
+        let child_deeper = match (num("companies"), num("deptTypes")) {
+            (Some(c), Some(d)) => d > c + 8.0,
+            _ => false,
+        };
+        let toggle_trailing = match (num("companiesRight"), num("toggleLeft")) {
+            (Some(r), Some(t)) => t >= r - 1.0,
+            _ => false,
+        };
+        let three_levels = match (num("admin"), num("security"), num("access"), num("roles")) {
+            (Some(a), Some(s), Some(ac), Some(r)) => a + 8.0 < s && s + 8.0 < ac && ac + 8.0 < r,
+            _ => false,
+        };
+        run.expect(
+            &format!("at {width} px phone width, Companies aligns with sibling Contacts and indents its children deeper"),
+            aligned && child_deeper && toggle_trailing
+                && layout["toggleW"].as_f64().unwrap_or(0.0) >= 40.0
+                && layout["toggleH"].as_f64().unwrap_or(0.0) >= 40.0,
+            &layout,
+        );
+        run.expect(
+            &format!("at {width} px phone width, nested groups three levels deep step deeper at each level"),
+            three_levels,
+            &layout,
+        );
+        run.expect(
+            &format!("at {width} px phone width, unpinned row pin buttons stay hidden until Pin pages is toggled"),
+            layout["unpinnedVisible"] == json!(0)
+                && layout["pinToggleH"].as_f64().unwrap_or(0.0) >= 40.0,
+            &layout,
+        );
+    }
+
+    // Turn Pin pages on, pin Contacts from the sidebar, then turn Pin pages off.
+    browser
+        .read("document.querySelector('#app-sidebar-pin-toggle')?.click()")
+        .await;
+    browser.drawn().await?;
+    let revealed = browser
+        .read(
+            "(() => {\
+                const btn = document.querySelector('#app-sidebar-pin-toggle');\
+                const unpinnedVisible = Array.from(document.querySelectorAll('#app-nav .app-nav-pin'))\
+                    .filter((pin) => pin.dataset.pinned !== 'true' && pin.offsetParent).length;\
+                return {pressed: btn?.getAttribute('aria-pressed'), unpinnedVisible};\
+            })()",
+        )
+        .await;
+    run.expect(
+        "toggling Pin pages reveals pin buttons on unpinned rows",
+        revealed["pressed"] == json!("true")
+            && revealed["unpinnedVisible"].as_u64().unwrap_or(0) > 0,
+        &revealed,
+    );
+    browser
+        .read("document.querySelector('#nav-pin-admin-contacts')?.click()")
+        .await;
+    browser
+        .until(
+            "Contacts marked pinned in sidebar",
+            "document.querySelector('#nav-pin-admin-contacts')?.dataset.pinned === 'true'",
+        )
+        .await?;
+    browser
+        .read("document.querySelector('#app-sidebar-pin-toggle')?.click()")
+        .await;
+    browser.drawn().await?;
+    let after_pin = browser
+        .read(
+            "(() => {\
+                const contactsPin = document.querySelector('#nav-pin-admin-contacts');\
+                const unpinnedVisible = Array.from(document.querySelectorAll('#app-nav .app-nav-pin'))\
+                    .filter((pin) => pin.dataset.pinned !== 'true' && pin.offsetParent).length;\
+                return {\
+                    contactsVisible: Boolean(contactsPin?.offsetParent),\
+                    contactsPinned: contactsPin?.dataset.pinned,\
+                    unpinnedVisible,\
+                };\
+            })()",
+        )
+        .await;
+    run.expect(
+        "after leaving Pin pages, Contacts stays pinned and unpinned rows hide their pin buttons again",
+        after_pin["contactsVisible"] == json!(true)
+            && after_pin["contactsPinned"] == json!("true")
+            && after_pin["unpinnedVisible"] == json!(0),
+        &after_pin,
+    );
+
+    browser.touch_at(false, 1280).await?;
     browser.width(None).await
 }
 
