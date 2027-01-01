@@ -34,13 +34,16 @@ A category is open to all staff with `core.knowledge.view` until a knowledge man
 | Who can read a limited category | Staff who work in one of the chosen companies, or hold one of the chosen roles. One match is enough |
 | Categories below it | Follow the limit above, and may add their own |
 | Knowledge managers | See every category and its limit, and read the articles only when they are among the readers. They can add themselves |
-| Customers and bots | Read no limited category, whatever the audience says. Answers staff ask for with `audience: external` leave it out too |
+| Customers, partners and bots | Read no limited category, whatever the audience says. Answers staff ask for with `audience: external` or `partner` leave it out too |
 | A chosen company or role is deleted | The others stay. With none left nobody can read it, until a manager chooses again |
-| The category is deleted | Under a limited category, its articles move up to that one. Otherwise they become uncategorised and open to all staff, and the confirmation counts them |
+| The category is deleted | Under a limited category, its articles move up to that one. Otherwise they become uncategorised and open to all staff |
+| A change lets more people read | The save notice, the delete confirmation and the operation previews count the articles that open to more staff, to all staff and to customers |
 
 - **One rule:** the SQL function `core_knowledge_closed_categories` (migration 005) names the categories a reader may not open, and [`readers.rs`](src/readers.rs) puts it into every read: lists, articles, drafts, revisions, search, global search, Grid and reports, record panels, attachments (also when asked of Media), citations, suggestions, `ask`, unanswered questions, translations, reviews and customer Help. SQL that reads `core_knowledge_*` tables elsewhere must apply it as well.
 - **A closed article reads as missing,** so a refusal says nothing about it.
-- **Moving an article:** its published revision decides, so its older revisions follow it into a limited category. A draft in a limited category shows readers outside it the published text, and nobody can edit over a draft they cannot see.
+- **Moving an article:** its published revision decides, so its older revisions follow it into a limited category. A draft in a limited category shows readers outside it the published text, and nobody can edit over a draft they cannot see. The published text can still be unpublished, and a knowledge manager can delete the hidden draft: **Delete hidden draft** on the article page, or `hidden_draft` from `core.knowledge.article.get`. Deleting the latest revision of a limited article keeps the article in its category.
+- **Translations are articles of their own.** Moving the source into a limited category leaves its translations where they are, so move them too.
+- **Notices:** an author or requester who can no longer read the article is not told how its review or publishing went.
 - **Writes need read access:** the same readers may create, edit, move, rate, link, translate or review articles there. Scheduled publishing is not a reader and continues.
 
 ### Who reads what

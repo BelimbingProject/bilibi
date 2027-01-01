@@ -175,6 +175,7 @@ impl SubjectAdapter for RevisionOwner {
         Box::pin(async move {
             if matches!(mode, Load::Lock) {
                 store::lock(tx, scope).await?;
+                readers::require_revision(tx, scope, id).await?;
             }
             let r = store::revision_by_id(tx, scope.tenant(), id).await?;
             Ok(Subject {
@@ -204,7 +205,12 @@ impl SubjectAdapter for RevisionOwner {
                 return Ok(());
             }
             bilibi_authz::authorize_key(tx, scope, VIEW).await?;
-            readers::require_revision(tx, scope, subject.id).await?;
+            // A transition is checked as it locks the revision. Workflow asks
+            // again once the move is stored, when a revision taken down may
+            // give way to a draft this person cannot read.
+            if !matches!(op, Operation::Transition) {
+                readers::require_revision(tx, scope, subject.id).await?;
+            }
             if matches!(
                 op,
                 Operation::Read | Operation::Transition | Operation::RecordInitial

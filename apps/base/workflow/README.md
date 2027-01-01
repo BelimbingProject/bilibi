@@ -743,7 +743,7 @@ Lock order is owner locks, live policy pointer, human-action idempotency, approv
 
 ### Telling the requester
 
-Workflow sends the initiating account one **Approved** or **Rejected** notice with a link to the owner record when the final decision commits. Intermediate votes, recall, supersession and replay send none. A closed account is skipped. If the owner already tells this requester in `apply_in`, return true from `ApprovalAdapter::already_notifies_requester` for that recipient only. Knowledge does this for the article author.
+Workflow sends the initiating account one **Approved** or **Rejected** notice with a link to the owner record when the final decision commits. Intermediate votes, recall, supersession and replay send none. A closed account is skipped. If the owner already tells this requester in `apply_in`, return true from `ApprovalAdapter::already_notifies_requester` for that recipient only. Knowledge does this for the article author. If a requester can lose access to the record, return false from `ApprovalAdapter::may_tell_requester` and no notice carries its name to them.
 
 - Keep `ApprovalSubject::label` suitable for the requester's notice and approver email. Keep the reason and private details on the authorised record.
 - For the live bell and waiting list, supply a short masked `ApprovalAdapter::waiting_label` such as “Petrol” and a `todo_amount` with the currency and display precision. Workflow adds the requester's name and falls back to the subject label if no description is supplied. Never expose a private routing fact just because the policy uses it.

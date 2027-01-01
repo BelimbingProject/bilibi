@@ -302,6 +302,14 @@ impl ReadHandler for ReadOp {
                     out["sections"] = json!(view.sections);
                     out["files"] = json!(view.files);
                     out["links"] = json!(view.links);
+                    if let Some((revision_id, version)) = owner()?
+                        .clearable_draft(tx, scope, article_id)
+                        .await
+                        .map_err(|e| map_err(e, "article_id"))?
+                    {
+                        out["hidden_draft"] =
+                            json!({"revision_id": revision_id, "version": version});
+                    }
                     Ok(out.into())
                 }
                 Self::ArticleRevisions => {

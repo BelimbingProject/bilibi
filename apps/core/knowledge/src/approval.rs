@@ -391,6 +391,19 @@ impl ApprovalAdapter for Reviews {
         subject.preparers.accounts.contains(&requester)
     }
 
+    fn may_tell_requester<'a>(
+        &'a self,
+        sql: &'a Transaction<'_>,
+        scope: &'a Scope,
+        subject: &'a Subject,
+        requester: i64,
+    ) -> OwnerFuture<'a, bool> {
+        Box::pin(async move {
+            let round = load_round(sql, scope.tenant(), subject.id).await?;
+            readers::account_opens(&self.0, sql, scope, requester, round.revision).await
+        })
+    }
+
     fn optional_approval(&self, case: &str) -> bool {
         case == CASE_KEY
     }

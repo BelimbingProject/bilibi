@@ -24,8 +24,8 @@ use bilibi_tenancy::{Authentication, PortalScope, Scope};
 use bilibi_ui::page::{PageRequest, PageService};
 use bilibi_walkthrough_fixture::PASSWORD;
 use bilibi_workflow::{
-    ApprovalMode, ApprovalPolicy, ApprovalQuery, ApprovalSeat, ApprovalSelector, ApprovalStage,
-    Engine as WorkflowEngine,
+    ActionRequest, ApprovalMode, ApprovalPolicy, ApprovalQuery, ApprovalSeat, ApprovalSelector,
+    ApprovalStage, Engine as WorkflowEngine,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, fs, os::unix::fs::PermissionsExt, sync::Arc};
@@ -944,6 +944,90 @@ async fn main() -> Result<(), BoxError> {
         over.is_err_and(|e| e.to_string().contains("already changing this article")),
         "an edit does not replace a draft its author cannot see",
     )?;
+    // A manager who cannot read it may still clear it out of the way.
+    let bikes = desk
+        .write(
+            db,
+            &outsider,
+            "core.knowledge.article.create",
+            json!({"title": "Bike shed", "body_markdown": "Use the code.", "publish": true}),
+        )
+        .await?;
+    desk.write(
+        db,
+        &payroll,
+        "core.knowledge.article.save",
+        json!({
+            "article_id": bikes["article_id"], "revision_id": bikes["revision_id"],
+            "version": bikes["version"], "title": "Bike wombat", "category_id": pay
+        }),
+    )
+    .await?;
+    let shed = json!({"article_id": bikes["article_id"]});
+    let theirs = desk
+        .read(
+            db,
+            &outsider.scope,
+            "core.knowledge.article.get",
+            shed.clone(),
+        )
+        .await?;
+    ensure(
+        theirs["hidden_draft"].is_null(),
+        "only a manager is told of the draft",
+    )?;
+    let managed = desk
+        .read(db, &manager.scope, "core.knowledge.article.get", shed)
+        .await?;
+    ensure(
+        !managed.to_string().contains("wombat"),
+        "the manager is not shown the draft",
+    )?;
+    let clear = json!({
+        "article_id": bikes["article_id"],
+        "revision_id": managed["hidden_draft"]["revision_id"],
+        "version": managed["hidden_draft"]["version"]
+    });
+    let tried = desk
+        .write(
+            db,
+            &outsider,
+            "core.knowledge.article.delete",
+            clear.clone(),
+        )
+        .await;
+    ensure(tried.is_err(), "only a manager clears a hidden draft")?;
+    let cleared = desk
+        .write(db, &manager, "core.knowledge.article.delete", clear)
+        .await?;
+    ensure(
+        cleared["article_deleted"] == json!(false) && !cleared.to_string().contains("wombat"),
+        "the draft goes, the published article stays",
+    )?;
+    desk.write(
+        db,
+        &outsider,
+        "core.knowledge.article.save",
+        json!({
+            "article_id": bikes["article_id"], "revision_id": bikes["revision_id"],
+            "version": bikes["version"], "title": "Bike store"
+        }),
+    )
+    .await?;
+
+    // Taking the published text down works, and does not show the draft.
+    let down = desk
+        .write(
+            db,
+            &outsider,
+            "core.knowledge.article.transition",
+            json!({"article_id": open["article_id"], "revision_id": still["revision_id"], "version": still["version"], "to": "unpublish"}),
+        )
+        .await?;
+    ensure(
+        down["revision_id"] == still["revision_id"] && !down.to_string().contains("wombat"),
+        "unpublishing answers with the text that was taken down",
+    )?;
     desk.write(
         db,
         &payroll,
@@ -958,7 +1042,175 @@ async fn main() -> Result<(), BoxError> {
         ensure(!e.to_string().contains("wombat"), "no title in the refusal")
     })?;
 
-    println!("== 6. customers read no limited category");
+    // An article moved into the closed category stays there when its latest
+    // revision is taken down and deleted.
+    let first = desk
+        .write(
+            db,
+            &payroll,
+            "core.knowledge.article.create",
+            json!({"title": "Dingo rates", "body_markdown": "Old dingo rates.", "publish": true}),
+        )
+        .await?;
+    let moved = desk
+        .write(
+            db,
+            &payroll,
+            "core.knowledge.article.save",
+            json!({
+                "article_id": first["article_id"], "revision_id": first["revision_id"],
+                "version": first["version"], "category_id": pay, "publish": true
+            }),
+        )
+        .await?;
+    let down = desk
+        .write(
+            db,
+            &payroll,
+            "core.knowledge.article.transition",
+            json!({"article_id": first["article_id"], "revision_id": moved["revision_id"], "version": moved["version"], "to": "unpublish"}),
+        )
+        .await?;
+    desk.write(
+        db,
+        &payroll,
+        "core.knowledge.article.delete",
+        json!({"article_id": first["article_id"], "revision_id": down["revision_id"], "version": down["version"]}),
+    )
+    .await?;
+    let dingo = json!({"article_id": first["article_id"]});
+    let kept = desk
+        .read(
+            db,
+            &payroll.scope,
+            "core.knowledge.article.get",
+            dingo.clone(),
+        )
+        .await?;
+    ensure(
+        kept["revision_id"] == first["revision_id"] && kept["category_id"] == json!(pay),
+        "the older revision took the limited category over",
+    )?;
+    let tried = desk
+        .read(db, &outsider.scope, "core.knowledge.article.get", dingo)
+        .await;
+    ensure(
+        tried.is_err(),
+        "deleting a revision does not open an older one",
+    )?;
+
+    // Asking again a question that a hidden draft answers.
+    let question = "When do quokka allowances start?";
+    let asked = desk
+        .write(
+            db,
+            &payroll,
+            "core.knowledge.gap.record",
+            json!({"question": question}),
+        )
+        .await?;
+    desk.write(
+        db,
+        &payroll,
+        "core.knowledge.article.create",
+        json!({"title": "Allowances", "body_markdown": "In May.", "category_id": pay, "closes_gap_id": asked["id"]}),
+    )
+    .await?;
+    let again = desk
+        .write(
+            db,
+            &outsider,
+            "core.knowledge.gap.record",
+            json!({"question": question}),
+        )
+        .await?;
+    ensure(
+        again["ask_count"] == 1 && again["article_id"].is_null(),
+        "the asker is not told that somebody is answering it",
+    )?;
+
+    // A translation the author may not read.
+    let source = desk
+        .write(
+            db,
+            &outsider,
+            "core.knowledge.article.create",
+            json!({"title": "Lockers", "body_markdown": "Use the blue ones.", "publish": true}),
+        )
+        .await?;
+    let german = desk
+        .write(
+            db,
+            &payroll,
+            "core.knowledge.article.localize",
+            json!({"article_id": source["article_id"], "language": "de"}),
+        )
+        .await?;
+    desk.write(
+        db,
+        &payroll,
+        "core.knowledge.article.save",
+        json!({
+            "article_id": german["article_id"], "revision_id": german["revision_id"],
+            "version": german["version"], "category_id": pay
+        }),
+    )
+    .await?;
+    let refused = desk
+        .write(
+            db,
+            &outsider,
+            "core.knowledge.article.localize",
+            json!({"article_id": source["article_id"], "language": "de"}),
+        )
+        .await;
+    ensure(
+        refused.is_err_and(|e| !e.to_string().contains("already exists")),
+        "a translation the author may not read is not given away",
+    )?;
+
+    // Who gains is counted while the category stays limited, too.
+    let narrower = desk
+        .limit(db, &manager, bonus, json!({"roles": [role]}))
+        .await?;
+    ensure(
+        narrower["opened_to_more_staff"] == 0,
+        "a narrower limit opens nothing",
+    )?;
+    let wider = desk.limit(db, &manager, bonus, Value::Null).await?;
+    ensure(
+        wider["opened_to_more_staff"]
+            .as_i64()
+            .is_some_and(|n| n >= 1)
+            && wider["opened_to_all_staff"] == 0,
+        format!("back to the wider limit above, the gain is counted: {wider}"),
+    )?;
+
+    println!("== 6. customers and partners read no limited category");
+    desk.write(
+        db,
+        &payroll,
+        "core.knowledge.article.create",
+        json!({
+            "title": "Reseller pangolin fees", "body_markdown": "## Fees\n\nThe pangolin fee is 4%.",
+            "audience": "partner", "category_id": pay, "publish": true
+        }),
+    )
+    .await?;
+    for (audience, found) in [("internal", true), ("partner", false)] {
+        let answer = desk
+            .read(
+                db,
+                &payroll.scope,
+                "core.knowledge.ask",
+                json!({"text": "What is the pangolin fee?", "audience": audience}),
+            )
+            .await?;
+        ensure(
+            answer["passages"].to_string().contains("pangolin") == found,
+            format!("an answer for {audience}: limited text there is {found}"),
+        )?;
+    }
     let external = desk
         .write(
             db,
@@ -1209,6 +1461,42 @@ async fn main() -> Result<(), BoxError> {
         .await?;
     desk.expect(db, &payroll, &top, false, "the role is gone")
         .await?;
+    // The review is decided after its author lost access.
+    let detail = workflow.approval_detail(db, &local.scope, request).await?;
+    let round: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM core_knowledge_reviews WHERE request_id=$1",
+            &[&request],
+        )
+        .await?
+        .get(0);
+    let mut vote = ActionRequest::new(
+        "core.knowledge.review.decide",
+        "category-readers:decide:1",
+        detail.subject_version,
+    );
+    vote.payload = json!({
+        "request": request, "stage": "review", "seat": "reviewer",
+        "version": detail.request.version, "routing_version": detail.request.routing_version,
+        "approve": true, "reason": "Checked", "input": {}
+    });
+    let decided = workflow
+        .execute_action(db, &local.scope, "core.knowledge.review", round, vote)
+        .await?;
+    ensure(decided.outcome == "approved", "the review is decided")?;
+    let told: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM notifications WHERE user_id=$1 \
+             AND (title LIKE '%dunnart%' OR url LIKE '/knowledge/articles/' || $2::text || '%')",
+            &[&payroll.scope.user(), &id(&sent, "article_id")?.to_string()],
+        )
+        .await?
+        .get(0);
+    ensure(told == 0, "an author who lost access hears nothing more")?;
     desk.expect(db, &local, &top, true, "works in the company")
         .await?;
     db.get()
@@ -1231,6 +1519,15 @@ async fn main() -> Result<(), BoxError> {
         "renaming a category keeps its limit",
     )?;
     desk.expect(db, &outsider, &top, false, "still nobody")
+        .await?;
+    desk.write(
+        db,
+        &manager,
+        "core.knowledge.category.save",
+        json!({"category_id": bonus, "version": version_of(db, bonus).await?, "name": "Yearly bonus"}),
+    )
+    .await?;
+    desk.expect(db, &outsider, &below, false, "renamed, still below it")
         .await?;
     // Deleting the category below keeps its articles under the limit above.
     desk.write(

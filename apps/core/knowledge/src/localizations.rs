@@ -464,18 +464,27 @@ impl Knowledge {
                 "The source article is already written in that language.",
             ));
         }
-        let exists = client
+        let existing = client
             .query_opt(
                 "SELECT id FROM core_knowledge_articles \
                  WHERE tenant_id=$1 AND parent_article_id=$2 AND language=$3 AND deleted_at IS NULL",
                 &[&scope.tenant(), &root.article_id, &language],
             )
             .await?
-            .is_some();
-        if exists {
-            return Err(Error::refused(
-                "A translation for that language already exists on this article.",
-            ));
+            .map(|row| row.get::<_, i64>(0));
+        if let Some(translation) = existing {
+            return Err(
+                match links::article_exists(client, &scope, translation).await {
+                    Ok(()) => Error::refused(
+                        "A translation for that language already exists on this article.",
+                    ),
+                    // One the author may not read is not given away.
+                    Err(Error::NotFound) => Error::refused(
+                        "You cannot add a translation in that language. Ask a knowledge manager.",
+                    ),
+                    Err(error) => error,
+                },
+            );
         }
         let chosen_title = title
             .map(str::trim)

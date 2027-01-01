@@ -1,7 +1,7 @@
 //! Scheduled due publication, scheduled expiry, and 90-day unanswered-question
 //! retention sweep (`core/knowledge.publishing`, every 5 minutes per tenant).
 use crate::{
-    gaps, store, workflow, Knowledge, Revision, MODULE, PUBLISH, PUBLISHING_PRINCIPAL,
+    gaps, readers, store, workflow, Knowledge, Revision, MODULE, PUBLISH, PUBLISHING_PRINCIPAL,
     PUBLISHING_SERVICE,
 };
 use bilibi_database::{Db, Error, MutationTransaction, Result};
@@ -93,7 +93,10 @@ pub(crate) async fn tell_author(
         .notifications
         .eligible(tx, &[revision.author_id])
         .await?;
-    if author.is_empty() {
+    // An author who may no longer read the article hears nothing more of it.
+    if author.is_empty()
+        || !readers::account_opens(owner, tx.sql(), scope, revision.author_id, revision.id).await?
+    {
         return Ok(());
     }
     owner

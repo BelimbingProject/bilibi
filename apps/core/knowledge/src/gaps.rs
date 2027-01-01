@@ -192,6 +192,19 @@ fn open_gap(closed: usize) -> String {
     )
 }
 
+/// Whether `scope` may read the article written for a question.
+async fn answer_open(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    article: i64,
+) -> Result<bool> {
+    match links::article_exists(client, scope, article).await {
+        Ok(()) => Ok(true),
+        Err(Error::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn decode_gap(row: &Row) -> Gap {
     let source = row
         .get::<_, Option<String>>("source_kind")
@@ -328,9 +341,9 @@ impl Knowledge {
         input: &GapInput,
     ) -> Result<Value> {
         let (scope, prepared) = self.check_gap_input(client, scope, input).await?;
-        let existing: Option<(i64, i32)> = client
+        let existing = client
             .query_opt(
-                "SELECT id, ask_count FROM core_knowledge_gaps \
+                "SELECT id, ask_count, article_id FROM core_knowledge_gaps \
                  WHERE tenant_id=$1 AND audience=$2 AND language=$3 AND topic_hash=$4 AND status='open'",
                 &[
                     &scope.tenant(),
@@ -339,11 +352,17 @@ impl Knowledge {
                     &prepared.topic_hash,
                 ],
             )
-            .await?
-            .map(|r| (r.get(0), r.get(1)));
+            .await?;
+        let mut existing: Option<(i64, i32, Option<i64>)> =
+            existing.map(|r| (r.get(0), r.get(1), r.get(2)));
+        if let Some((_, _, Some(article))) = existing {
+            if !answer_open(client, &scope, article).await? {
+                existing = None;
+            }
+        }
         Ok(json!({
-            "existing_gap_id": existing.map(|(id, _)| id),
-            "ask_count": existing.map_or(1, |(_, n)| n + 1),
+            "existing_gap_id": existing.map(|(id, _, _)| id),
+            "ask_count": existing.map_or(1, |(_, n, _)| n + 1),
             "audience": prepared.audience,
             "language": prepared.language,
             "topic": prepared.topic,
@@ -376,7 +395,13 @@ impl Knowledge {
             )
             .await?;
 
-        let mut gap = tx.mutate(move |sql| {
+        let (topic, sample_question, source) = (
+            prepared.topic.clone(),
+            prepared.sample_question.clone(),
+            prepared.source.clone(),
+        );
+
+        let gap = tx.mutate(move |sql| {
             Box::pin(async move {
                 let existing = sql
                     .query_opt(
@@ -482,15 +507,21 @@ impl Knowledge {
             })
         })
         .await?;
-        // Somebody may be answering it where this asker may not read.
-        if let Some(article) = gap.article_id {
-            match links::article_exists(tx.sql(), &scope, article).await {
-                Ok(()) => {}
-                Err(Error::NotFound) => gap.article_id = None,
-                Err(error) => return Err(error),
-            }
+        match gap.article_id {
+            // Somebody is answering it where this asker may not read, so they
+            // get back only what they asked.
+            Some(article) if !answer_open(tx.sql(), &scope, article).await? => Ok(Gap {
+                topic,
+                sample_question,
+                source,
+                ask_count: 1,
+                article_id: None,
+                first_asked_at: gap.last_asked_at.clone(),
+                version: 1,
+                ..gap
+            }),
+            _ => Ok(gap),
         }
-        Ok(gap)
     }
 
     pub async fn gaps(&self, db: &Db, scope: &Scope, query: &GapQuery) -> Result<GapPage> {

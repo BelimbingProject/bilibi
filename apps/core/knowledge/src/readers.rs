@@ -4,12 +4,13 @@
 //! A category with no limit is open to all staff who may read Knowledge. A
 //! limited one is open to whoever works in one of its companies or holds one of
 //! its roles, and its limit covers every category below it. Managing categories
-//! does not open them. Customers and bots read no limited category. The rule
+//! does not open them. Customers, partners and bots read no limited category. The rule
 //! itself is the SQL function `core_knowledge_closed_categories` (migration 005).
-use crate::{store, Category, Knowledge, Revision, MANAGE};
-use bilibi_database::{Error, Result};
+use crate::{store, Category, Knowledge, Revision, MANAGE, REVISION_RECORD};
+use bilibi_database::{Change, Error, Result};
 use bilibi_tenancy::{AccessQuestion, AccountKind, ProofClient, Scope};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Transaction};
 
@@ -70,15 +71,15 @@ pub(crate) async fn limited(client: &dyn ProofClient, tenant: i64) -> Result<Vec
         .get(0))
 }
 
-/// [`closed`] for a reader asking on behalf of `audience`: what customers may
-/// be told (`external`) leaves out every limited category, also for staff who
+/// [`closed`] for a reader asking on behalf of `audience`: what customers or
+/// partners may be told leaves out every limited category, also for staff who
 /// may read it themselves.
 pub(crate) async fn closed_for(
     client: &dyn ProofClient,
     scope: &Scope,
     audience: &str,
 ) -> Result<Vec<i64>> {
-    if audience == "external" {
+    if audience != "internal" {
         limited(client, scope.tenant()).await
     } else {
         closed(client, scope).await
@@ -150,6 +151,33 @@ pub(crate) async fn opens(sql: &Transaction<'_>, scope: &Scope, revision: i64) -
     }
 }
 
+/// Whether the person behind `account` may read one revision now.
+pub(crate) async fn account_opens(
+    owner: &Knowledge,
+    sql: &Transaction<'_>,
+    scope: &Scope,
+    account: i64,
+    revision: i64,
+) -> Result<bool> {
+    match bilibi_workflow::candidate_scope(&owner.authentication, sql, scope, account).await? {
+        Some(person) => opens(sql, &person, revision).await,
+        None => Ok(false),
+    }
+}
+
+/// The draft of the article `shown` belongs to, while the scope may not read
+/// it. `shown` is what the scope reads when it opens the article.
+pub(crate) async fn hidden_draft(
+    client: &(impl GenericClient + Sync),
+    shown: &Revision,
+    tenant: i64,
+) -> Result<Option<Revision>> {
+    match shown.active_revision_id.filter(|id| *id != shown.id) {
+        Some(id) => store::revision_by_id(client, tenant, id).await.map(Some),
+        None => Ok(None),
+    }
+}
+
 /// Refuses an edit of `shown` while the article has a draft the scope may not
 /// read: the edit would replace that draft unseen.
 pub(crate) fn check_no_hidden_draft(shown: &Revision) -> Result<()> {
@@ -159,6 +187,41 @@ pub(crate) fn check_no_hidden_draft(shown: &Revision) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Deleting the latest text of an article shows an older one. When that one is
+/// open to all staff it moves into the limited category the article was in.
+pub(crate) async fn keep_limit(
+    sql: &Transaction<'_>,
+    tenant: i64,
+    revision: i64,
+    category: Option<i64>,
+) -> Result<Option<Change>> {
+    let row = sql
+        .query_one(
+            "SELECT category_id, version FROM core_knowledge_revisions \
+             WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+            &[&tenant, &revision],
+        )
+        .await?;
+    let (before, version): (Option<i64>, i64) = (row.get(0), row.get(1));
+    if let Some(before) = before {
+        if limited(sql, tenant).await?.contains(&before) {
+            return Ok(None);
+        }
+    }
+    sql.execute(
+        "UPDATE core_knowledge_revisions SET category_id=$3, version=version+1 \
+         WHERE tenant_id=$1 AND id=$2",
+        &[&tenant, &revision, &category],
+    )
+    .await?;
+    Ok(Some(Change {
+        kind: REVISION_RECORD.into(),
+        id: revision,
+        old: json!({"category_id": before, "version": version}),
+        new: json!({"category_id": category, "version": version + 1}),
+    }))
 }
 
 /// A company or role a category is limited to.

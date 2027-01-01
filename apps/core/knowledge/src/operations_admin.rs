@@ -204,7 +204,7 @@ impl WriteHandler for AdminWrite {
                     Ok(revision_json(&rev).into())
                 }
                 Self::CategorySave => {
-                    let parsed = parse_category_input(input)?;
+                    let parsed = category_input(tx.sql(), scope, input).await?;
                     let cat = owner()?
                         .save_category(tx, scope, &parsed)
                         .await
@@ -213,8 +213,7 @@ impl WriteHandler for AdminWrite {
                 }
                 Self::CategoryMove => {
                     let (id, version) = parse_id_version(input, "category_id")?;
-                    let parent_id = input["parent_id"].as_i64();
-                    let pos = i32::try_from(input["position"].as_i64().unwrap_or(0)).unwrap_or(0);
+                    let (parent_id, pos) = place(tx.sql(), scope, input, Some(id)).await?;
                     let cat = owner()?
                         .move_category(tx, scope, id, version, parent_id, pos)
                         .await
@@ -319,7 +318,7 @@ impl AdminWrite {
                 })
             }
             Self::CategorySave => {
-                let parsed = parse_category_input(input)?;
+                let parsed = category_input(sql, scope, input).await?;
                 owner()?
                     .preview_save_category(sql, scope, &parsed)
                     .await
@@ -327,8 +326,7 @@ impl AdminWrite {
             }
             Self::CategoryMove => {
                 let (id, version) = parse_id_version(input, "category_id")?;
-                let parent_id = input["parent_id"].as_i64();
-                let pos = i32::try_from(input["position"].as_i64().unwrap_or(0)).unwrap_or(0);
+                let (parent_id, pos) = place(sql, scope, input, Some(id)).await?;
                 owner()?
                     .preview_move_category(sql, scope, id, version, parent_id, pos)
                     .await
@@ -396,14 +394,45 @@ fn req_str<'a>(input: &'a Value, key: &str) -> bilibi_agent_api::Result<&'a str>
         .ok_or_else(|| invalid(key, "is required"))
 }
 
-fn parse_category_input(input: &Value) -> bilibi_agent_api::Result<CategoryInput> {
+/// Parent and position. Left out they stay as they are, because a category that
+/// leaves its parent unnoticed also leaves the limit above it.
+async fn place<C: GenericClient + Sync>(
+    sql: &C,
+    scope: &Scope,
+    input: &Value,
+    id: Option<i64>,
+) -> bilibi_agent_api::Result<(Option<i64>, i32)> {
+    let position = input["position"].as_i64();
+    let now = match id {
+        Some(id) if input.get("parent_id").is_none() || position.is_none() => owner()?
+            .category_place(sql, scope, id)
+            .await
+            .map_err(|e| map_err(e, "category_id"))?,
+        _ => (None, 0),
+    };
+    Ok((
+        match input.get("parent_id") {
+            Some(parent) => parent.as_i64(),
+            None => now.0,
+        },
+        position.map_or(now.1, |p| i32::try_from(p).unwrap_or(0)),
+    ))
+}
+
+async fn category_input<C: GenericClient + Sync>(
+    sql: &C,
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<CategoryInput> {
     let name = req_str(input, "name")?.to_owned();
+    let id = input["category_id"].as_i64();
+    let (parent_id, position) = place(sql, scope, input, id).await?;
     Ok(CategoryInput {
-        id: input["category_id"].as_i64(),
+        id,
         version: input["version"].as_i64(),
-        parent_id: input["parent_id"].as_i64(),
+        parent_id,
         name,
-        position: i32::try_from(input["position"].as_i64().unwrap_or(0)).unwrap_or(0),
+        position,
         readers: parse_readers(input.get("readers"))?,
     })
 }
@@ -479,9 +508,9 @@ fn category_save_in() -> Value {
         "properties": {
             "category_id": {"type": "integer"},
             "version": {"type": "integer"},
-            "parent_id": {"type": "integer", "nullable": true},
+            "parent_id": {"type": "integer", "nullable": true, "description": "The category above. Null is top level. Left out, an existing category stays where it is."},
             "name": {"type": "string", "maxLength": 120},
-            "position": {"type": "integer", "default": 0},
+            "position": {"type": "integer"},
             "readers": {
                 "type": "object",
                 "nullable": true,
@@ -501,8 +530,8 @@ fn category_move_in() -> Value {
         "properties": {
             "category_id": {"type": "integer"},
             "version": {"type": "integer"},
-            "parent_id": {"type": "integer", "nullable": true},
-            "position": {"type": "integer", "default": 0}
+            "parent_id": {"type": "integer", "nullable": true, "description": "The category above. Null is top level. Left out, an existing category stays where it is."},
+            "position": {"type": "integer"}
         }
     })
 }

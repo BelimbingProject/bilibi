@@ -250,8 +250,73 @@ impl Knowledge {
             }
         }
 
-        self.revision_on(tx.sql(), &scope, rev.article_id, None)
+        match self
+            .revision_on(tx.sql(), &scope, rev.article_id, None)
             .await
+        {
+            // Taken down, the article shows a draft this person may not read.
+            Err(Error::NotFound) => store::revision_by_id(tx.sql(), scope.tenant(), rev.id).await,
+            shown => shown,
+        }
+    }
+
+    /// For a knowledge manager, the draft of an article that they may not read
+    /// but may delete.
+    pub(crate) async fn clearable_draft(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        article_id: i64,
+    ) -> Result<Option<(i64, i64)>> {
+        let scope = self.fresh(client, scope, VIEW).await?;
+        let shown = self.revision_on(client, &scope, article_id, None).await?;
+        if shown.active_revision_id == Some(shown.id)
+            || !holds_proof(client, &scope, MANAGE).await?
+            || !holds_proof(client, &scope, AUTHOR).await?
+        {
+            return Ok(None);
+        }
+        // A draft in review waits for its reviewers.
+        Ok(readers::hidden_draft(client, &shown, scope.tenant())
+            .await?
+            .filter(|draft| draft.status != "in_review")
+            .map(|draft| (draft.id, draft.version)))
+    }
+
+    /// The revision to delete, and whether it is a draft the scope may not
+    /// read. A knowledge manager may clear such a draft unseen, so that it
+    /// cannot hold up an article others work on.
+    async fn deletion_target(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        article_id: i64,
+        revision_id: i64,
+        version: i64,
+    ) -> Result<(Revision, bool)> {
+        let shown = self.revision_on(client, scope, article_id, None).await?;
+        let manager = holds_proof(client, scope, MANAGE).await?;
+        let hidden = if manager {
+            readers::hidden_draft(client, &shown, scope.tenant())
+                .await?
+                .filter(|draft| draft.id == revision_id)
+        } else {
+            None
+        };
+        let (rev, hidden) = match hidden {
+            Some(draft) => (draft, true),
+            None => (shown, false),
+        };
+        store::check_revision(&rev, revision_id, version)?;
+        if rev.author_id != scope.user() && !manager {
+            return Err(Error::Forbidden);
+        }
+        if matches!(rev.status.as_str(), "published" | "in_review") {
+            return Err(Error::refused(
+                "Unpublish or recall this revision before deleting it.",
+            ));
+        }
+        Ok((rev, hidden))
     }
 
     pub async fn preview_delete_revision(
@@ -263,21 +328,14 @@ impl Knowledge {
         version: i64,
     ) -> Result<Value> {
         let scope = self.fresh(client, scope, AUTHOR).await?;
-        let rev = self.revision_on(client, &scope, article_id, None).await?;
-        store::check_revision(&rev, revision_id, version)?;
-        if rev.author_id != scope.user() && !holds_proof(client, &scope, MANAGE).await? {
-            return Err(Error::Forbidden);
-        }
-        if matches!(rev.status.as_str(), "published" | "in_review") {
-            return Err(Error::refused(
-                "Unpublish or recall this revision before deleting it.",
-            ));
-        }
+        let (rev, hidden) = self
+            .deletion_target(client, &scope, article_id, revision_id, version)
+            .await?;
         Ok(json!({
             "article_id": rev.article_id,
             "revision_id": rev.id,
             "number": rev.number,
-            "title": rev.title,
+            "title": (!hidden).then_some(&rev.title),
         }))
     }
 
@@ -294,22 +352,22 @@ impl Knowledge {
         }
         let scope = self.fresh(tx.sql(), scope, AUTHOR).await?;
         store::lock(tx.sql(), &scope).await?;
-        let rev = self.revision_on(tx.sql(), &scope, article_id, None).await?;
-        store::check_revision(&rev, revision_id, version)?;
-        if rev.author_id != scope.user() && !holds_proof(tx.sql(), &scope, MANAGE).await? {
-            return Err(Error::Forbidden);
-        }
-        if matches!(rev.status.as_str(), "published" | "in_review") {
-            return Err(Error::refused(
-                "Unpublish or recall this revision before deleting it.",
-            ));
-        }
+        let (rev, _) = self
+            .deletion_target(tx.sql(), &scope, article_id, revision_id, version)
+            .await?;
 
         let tenant = scope.tenant();
         let rev_id = rev.id;
         let art_id = rev.article_id;
         let old_title = rev.title.clone();
         let old_ver = rev.version;
+        let category = rev.category_id;
+        // Nothing published is left to decide who may read the article.
+        let keeps_limit = rev.published_revision_id.is_none()
+            && match category {
+                Some(id) => readers::limited(tx.sql(), tenant).await?.contains(&id),
+                None => false,
+            };
         let article_deleted = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -343,6 +401,11 @@ impl Knowledge {
                             &[&tenant, &art_id, &next_active],
                         )
                         .await?;
+                        if keeps_limit {
+                            changes.extend(
+                                readers::keep_limit(sql, tenant, next_active, category).await?,
+                            );
+                        }
                         Ok((false, changes))
                     } else {
                         sql.execute(

@@ -516,7 +516,7 @@ impl Engine {
             })).await?;
             if let Some(outcome)=terminal {
                 engine.finish_approval_run_in(tx,&scope,&saved,outcome.as_str()).await?;
-                if !adapter.already_notifies_requester(&facts, saved.initiator) {
+                if !adapter.already_notifies_requester(&facts, saved.initiator) && adapter.may_tell_requester(tx.sql(),&scope,&subject,saved.initiator).await? {
                     let decision = if vote.approve { "Approved" } else { "Rejected" };
                     engine.tell_requester(tx, &scope, saved.initiator, decision, &facts.label, &facts.url).await?;
                 }

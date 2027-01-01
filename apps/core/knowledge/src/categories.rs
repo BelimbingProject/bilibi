@@ -2,6 +2,7 @@
 //! detection, sibling ordering, and audience-filtered counts. Who may read one
 //! is in `readers`.
 use crate::{
+    effect::{effect_on, Next, ReadersEffect},
     readers::{self, CategoryReaders, ReadersChange},
     store, Knowledge, CATEGORY_RECORD, MANAGE, VIEW,
 };
@@ -69,59 +70,6 @@ impl Deref for SavedCategory {
     }
 }
 
-/// Articles a category change opens to all staff and to customers, or takes off
-/// customer Help.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReadersEffect {
-    pub opened_to_all_staff: i64,
-    pub opened_to_customers: i64,
-    pub hidden_from_customers: i64,
-}
-
-/// What a category change does, given whether the category was and will be
-/// under a limit, its own or one above it.
-async fn effect_on(
-    client: &(impl GenericClient + Sync),
-    tenant: i64,
-    category: i64,
-    (was, will): (bool, bool),
-) -> Result<ReadersEffect> {
-    if was == will {
-        return Ok(ReadersEffect::default());
-    }
-    // A category below with its own limit keeps it, so the change stops there.
-    let row = client
-        .query_one(
-            "WITH RECURSIVE changed(id) AS (\
-                SELECT $2::bigint UNION \
-                SELECT c.id FROM core_knowledge_categories c JOIN changed p ON c.parent_id=p.id \
-                WHERE c.tenant_id=$1 AND NOT c.limited\
-             ) \
-             SELECT COUNT(DISTINCT a.id)::bigint, \
-                COUNT(*) FILTER (WHERE r.id=a.published_revision_id AND r.status='published' \
-                    AND r.audience='external' AND (r.expires_at IS NULL OR r.expires_at > now()))::bigint \
-             FROM core_knowledge_articles a \
-             JOIN core_knowledge_revisions r ON r.tenant_id=a.tenant_id \
-              AND r.id IN (a.published_revision_id, a.active_revision_id) AND r.deleted_at IS NULL \
-             WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
-               AND r.category_id IN (SELECT id FROM changed)",
-            &[&tenant, &category],
-        )
-        .await?;
-    Ok(if was {
-        ReadersEffect {
-            opened_to_all_staff: row.get(0),
-            opened_to_customers: row.get(1),
-            ..ReadersEffect::default()
-        }
-    } else {
-        ReadersEffect {
-            hidden_from_customers: row.get(1),
-            ..ReadersEffect::default()
-        }
-    })
-}
-
 /// A checked category save: the limit it will have and what that changes.
 struct CheckedSave {
     name: String,
@@ -144,15 +92,22 @@ pub(crate) struct Deletion {
 impl Deletion {
     /// What happens to the articles, for the confirmation.
     pub fn consequence(&self) -> String {
-        if let Some(parent) = &self.moves_to_name {
-            return format!("Articles in this category move to “{parent}”.");
-        }
-        let stay = "Articles in this category stay and become uncategorised.";
-        let mut text = match self.effect.opened_to_all_staff {
-            0 => return stay.into(),
-            1 => format!("{stay} All staff can then read 1 article that is limited now."),
-            n => format!("{stay} All staff can then read {n} articles that are limited now."),
+        let mut text = match &self.moves_to_name {
+            Some(parent) => format!("Articles in this category move to “{parent}”."),
+            None => "Articles in this category stay and become uncategorised.".into(),
         };
+        match self.effect.opened_to_more_staff {
+            0 => {}
+            1 => text.push_str(" More staff can then read 1 article."),
+            n => text.push_str(&format!(" More staff can then read {n} articles.")),
+        }
+        match self.effect.opened_to_all_staff {
+            0 => {}
+            1 => text.push_str(" All staff can then read 1 article that is limited now."),
+            n => text.push_str(&format!(
+                " All staff can then read {n} articles that are limited now."
+            )),
+        }
         match self.effect.opened_to_customers {
             0 => {}
             all if all == self.effect.opened_to_all_staff => text.push_str(" So can customers."),
@@ -310,6 +265,25 @@ impl Knowledge {
         managed_on(client, &scope).await
     }
 
+    /// Where a category sits now: its parent and position.
+    pub(crate) async fn category_place(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+    ) -> Result<(Option<i64>, i32)> {
+        let scope = self.fresh(client, scope, MANAGE).await?;
+        client
+            .query_opt(
+                "SELECT parent_id, position FROM core_knowledge_categories \
+                 WHERE tenant_id=$1 AND id=$2",
+                &[&scope.tenant(), &id],
+            )
+            .await?
+            .map(|row| (row.get(0), row.get(1)))
+            .ok_or(Error::NotFound)
+    }
+
     pub async fn preview_save_category(
         &self,
         client: &(impl GenericClient + Sync),
@@ -324,6 +298,7 @@ impl Knowledge {
             "position": input.position,
             "readers": checked.readers,
             "opened_to_all_staff": checked.effect.opened_to_all_staff,
+            "opened_to_more_staff": checked.effect.opened_to_more_staff,
             "opened_to_customers": checked.effect.opened_to_customers,
             "hidden_from_customers": checked.effect.hidden_from_customers,
         }))
@@ -368,10 +343,11 @@ impl Knowledge {
         let after = readers::check_change(client, &scope, before.as_ref(), &input.readers).await?;
         let effect = match input.id {
             Some(id) => {
-                let limited = readers::limited(client, scope.tenant()).await?;
-                let under = input.parent_id.is_some_and(|p| limited.contains(&p));
-                let change = (limited.contains(&id), after.is_some() || under);
-                effect_on(client, scope.tenant(), id, change).await?
+                let next = Next::Saved {
+                    parent: input.parent_id,
+                    readers: after.as_ref(),
+                };
+                effect_on(client, scope.tenant(), id, next).await?
             }
             None => ReadersEffect::default(),
         };
@@ -573,6 +549,7 @@ impl Knowledge {
             "parent_id": deletion.parent_id,
             "articles_move_to": deletion.moves_to,
             "opened_to_all_staff": deletion.effect.opened_to_all_staff,
+            "opened_to_more_staff": deletion.effect.opened_to_more_staff,
             "opened_to_customers": deletion.effect.opened_to_customers,
         }))
     }
@@ -603,8 +580,11 @@ impl Knowledge {
         let parent_id: Option<i64> = row.get(1);
         let limited = readers::limited(client, scope.tenant()).await?;
         let moves_to = parent_id.filter(|parent| limited.contains(parent));
-        let change = (limited.contains(&id), moves_to.is_some());
-        let effect = effect_on(client, scope.tenant(), id, change).await?;
+        let next = Next::Deleted {
+            articles: moves_to,
+            below: parent_id,
+        };
+        let effect = effect_on(client, scope.tenant(), id, next).await?;
         Ok(Deletion {
             name: row.get(0),
             parent_id,

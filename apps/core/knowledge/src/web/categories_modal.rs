@@ -147,6 +147,10 @@ fn saved_notice(saved: &Value, was_hidden: bool) -> (StatusKind, String) {
     if opened > 0 {
         notice.push_str(&format!(" {} now open to all staff.", articles(opened)));
     }
+    let more = count("opened_to_more_staff");
+    if more > 0 {
+        notice.push_str(&format!(" {} now open to more staff.", articles(more)));
+    }
     let customers = count("opened_to_customers");
     if customers > 0 {
         notice.push_str(&format!(" {} now open to customers.", articles(customers)));
@@ -177,7 +181,6 @@ pub(crate) fn render_category_modal(
             kind: StatusKind::Error,
             body: Html::text(err),
             class: "mb-2",
-            ..Alert::default()
         })?);
     }
     if let Some(saved) = &state.saved {
@@ -186,7 +189,6 @@ pub(crate) fn render_category_modal(
             kind: saved.0,
             body: Html::text(&saved.1),
             class: "mb-2",
-            ..Alert::default()
         })?);
     }
     let mut parent_choices = vec![Choice::new("Top level", "")];

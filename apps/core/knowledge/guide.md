@@ -38,7 +38,10 @@ Save, transition and delete require the revision ID and version from the same re
 Call `core.knowledge.category.list`, then `core.knowledge.category.save` with the category's `category_id`, `version`, `name`, `parent_id` and `position`, and `readers: {"companies": [<company_id>], "roles": [<role_id>]}`. Staff who work in one of the companies or hold one of the roles can read it. `readers: null` opens it to all staff. Leave `readers` out to keep it. Needs `core.knowledge.manage`.
 
 - Categories below follow the limit above.
-- Customers read no limited category.
+- Customers and partners read no limited category.
+- Leave `parent_id` out to keep the category where it is. `null` moves it to the top level, away from any limit above it.
+- The preview counts the articles that open to more staff (`opened_to_more_staff`), to all staff and to customers.
+- `hidden_draft` on `core.knowledge.article.get` is a draft in a category you cannot read. A knowledge manager may delete it with `core.knowledge.article.delete`.
 - An article you cannot read answers as not found.
 
 {{contract:core.knowledge.category.save}}
