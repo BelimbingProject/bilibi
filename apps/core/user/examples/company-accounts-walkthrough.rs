@@ -57,6 +57,95 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         account.person.map(|id| id.get()),
         account.organisation.get()
     );
+    // Labels name only the supplied references with a proven desk in the
+    // requested company. They never turn a former account into a choice.
+    let sql = bilibi_walkthrough_fixture::checking().await?;
+    let live = users
+        .company_account_labels(db, &manager, 2, &[7, 5, 999999])
+        .await?;
+    assert_eq!(live.get(&7), Some(&account.name));
+    assert!(
+        !live.contains_key(&5),
+        "another tenant's account is unnamed"
+    );
+    assert!(!live.contains_key(&999999), "unknown accounts are unnamed");
+    sql.execute(
+        "UPDATE users SET deleted_at=now(),status='deleted' WHERE tenant_id=1 AND id=7",
+        &[],
+    )
+    .await?;
+    let removed = users
+        .company_account_labels(db, &manager, 2, &[7, 7])
+        .await?;
+    assert_eq!(removed.len(), 1);
+    assert_eq!(
+        removed.get(&7),
+        Some(&format!("{} (no longer active)", account.name))
+    );
+    assert!(
+        users
+            .company_account_labels(db, &manager, 3, &[7])
+            .await?
+            .is_empty(),
+        "another company's former account is unnamed"
+    );
+    assert!(
+        users
+            .company_account_labels(db, &manager, 100, &[5, 7])
+            .await?
+            .is_empty(),
+        "another tenant's company is unnamed"
+    );
+    assert!(
+        users.company_account(db, &manager, 2, 7).await.is_err(),
+        "removed staff cannot be selected"
+    );
+    assert!(
+        !users
+            .list_company_accounts(db, &manager, 2)
+            .await?
+            .iter()
+            .any(|a| a.id == 7),
+        "removed staff are absent from the picker"
+    );
+    assert!(
+        UserService::assignable_in_company_on(&**sql, &manager, 2, 7)
+            .await
+            .is_err(),
+        "removed staff cannot be assigned"
+    );
+    let person = account.person.expect("fixture staff has a Person").get();
+    sql.execute(
+        "UPDATE persons SET erased_at=now() WHERE tenant_id=1 AND id=$1",
+        &[&person],
+    )
+    .await?;
+    assert!(
+        users
+            .company_account_labels(db, &manager, 2, &[7])
+            .await?
+            .is_empty(),
+        "an erased Person is unnamed even if an account is retained"
+    );
+    sql.execute(
+        "UPDATE persons SET erased_at=NULL WHERE tenant_id=1 AND id=$1",
+        &[&person],
+    )
+    .await?;
+    sql.execute(
+        "UPDATE users SET anonymised_at=now() WHERE tenant_id=1 AND id=7",
+        &[],
+    )
+    .await?;
+    assert!(
+        users
+            .company_account_labels(db, &manager, 2, &[7])
+            .await?
+            .is_empty(),
+        "an erased account is unnamed"
+    );
+    sql.execute("UPDATE users SET deleted_at=NULL,anonymised_at=NULL,status='active' WHERE tenant_id=1 AND id=7", &[]).await?;
+    println!("Existing company references name removed staff without offering them; erased and other-company accounts remain unnamed");
     // Staff dropped on the company Access panel open the same review as Add
     // staff: the target re-reads the record under the person's own scope and
     // refuses a record of a kind it does not take.
