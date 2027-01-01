@@ -499,27 +499,13 @@ impl<'a> FlexTable<'a> {
         }
     }
 
-    /// What a row's phone card holds, as the words its grid is styled by:
-    /// `card`, then `select`, `status`, `inline` (icon actions on the name's
-    /// line) and `opens` (a shown cell links to the row's own record, so a
-    /// related-record pill beside it taps only as itself). `None` for a table
-    /// that stays a table on a phone.
-    pub fn phone_row(&self, row: &FlexRow, columns: &[PhoneColumn]) -> Option<String> {
+    /// What a row's phone card holds, as the words its stylesheet matches:
+    /// `card` and, when a shown cell links to the row's own record, `opens`
+    /// (so a related-record pill beside it taps only as itself). `None` for a
+    /// table that stays a table on a phone.
+    pub fn phone_row(&self, row: &FlexRow, columns: &[PhoneColumn]) -> Option<&'static str> {
         if self.phone_table || columns.is_empty() {
             return None;
-        }
-        let mut parts = String::from("card");
-        if self.selection.is_some() {
-            parts.push_str(" select");
-        }
-        if columns
-            .iter()
-            .any(|column| column.role == Some(PhoneRole::Status))
-        {
-            parts.push_str(" status");
-        }
-        if self.actions && row.phone_actions() == RowActions::Inline {
-            parts.push_str(" inline");
         }
         let opens = self.columns.iter().zip(columns).any(|(column, at)| {
             matches!(at.role, Some(role) if !role.is_actions())
@@ -528,10 +514,7 @@ impl<'a> FlexTable<'a> {
                     .get(&column.id)
                     .is_some_and(|slot| opens_own_record(slot.as_str()))
         });
-        if opens {
-            parts.push_str(" opens");
-        }
-        Some(parts)
+        Some(if opens { "card opens" } else { "card" })
     }
 
     /// What a cell's own markup asks of the phone layout: `link` when a phone
