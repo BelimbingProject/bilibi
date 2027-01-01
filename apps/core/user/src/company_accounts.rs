@@ -6,7 +6,7 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_security::Scope;
-use std::time::SystemTime;
+use std::{collections::HashMap, time::SystemTime};
 use tokio_postgres::{GenericClient, Row};
 
 /// One staff account with a desk in a company. The credential is not selected,
@@ -87,6 +87,55 @@ async fn get(
 }
 
 impl UserService {
+    /// Display labels for account IDs already referenced by records of `company`.
+    /// The caller authorizes the company and records. Only explicit desks prove
+    /// an account belongs to the company; erased and unproven accounts are
+    /// omitted. These labels are never evidence of eligibility or recipients.
+    pub async fn company_account_labels_on(
+        client: &dyn bilibi_tenancy::ReadClient,
+        scope: &Scope,
+        company: i64,
+        users: &[i64],
+    ) -> Result<HashMap<i64, String>> {
+        let rows = client
+            .query(
+                "SELECT u.id,u.name,u.deleted_at IS NOT NULL FROM users u \
+                 JOIN user_desks d ON d.tenant_id=u.tenant_id AND d.user_id=u.id \
+                 WHERE u.tenant_id=$1 AND d.company_id=$2 AND u.id=ANY($3) \
+                 AND u.kind='staff' AND u.anonymised_at IS NULL \
+                 AND (u.person_id IS NULL OR EXISTS(SELECT 1 FROM persons p \
+                     WHERE p.tenant_id=u.tenant_id AND p.id=u.person_id AND p.erased_at IS NULL))",
+                &[&scope.tenant(), &company, &users],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let name: String = row.get(1);
+                let removed: bool = row.get(2);
+                let label = if removed {
+                    format!("{name} (no longer active)")
+                } else {
+                    name
+                };
+                (row.get(0), label)
+            })
+            .collect())
+    }
+
+    /// Display labels for references in an authorized company's records.
+    pub async fn company_account_labels(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        users: &[i64],
+    ) -> Result<HashMap<i64, String>> {
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope).await?;
+        Self::company_account_labels_on(&**client, &scope, company, users).await
+    }
+
     /// Same-connection staff picker for a caller that owns authorization.
     pub async fn list_company_accounts_on(
         client: &(impl GenericClient + Sync),
