@@ -409,15 +409,42 @@ async fn main() -> Result<()> {
     );
 
     let managed = connector.read(db, "base.tiling.manage").await?;
+    let company = &managed["company_id"];
     let saved = &managed["layouts"][0];
+    let withdraw = json!([
+        {"key":"base.tiling.withdraw","input":{"company_id":company,"slug":saved["slug"],"version":saved["version"]}}
+    ]);
+    let refused_withdraw = connector.plan(db, &withdraw).await?;
+    assert_eq!(refused_withdraw["valid"], false, "{refused_withdraw}");
+    assert!(refused_withdraw["results"][0]["error"]["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.starts_with(bilibi_tenancy::ONLY_A_PERSON)));
     let restore = json!([
-        {"key":"base.tiling.withdraw","input":{"company_id":company,"slug":saved["slug"],"version":saved["version"]}},
         {"key":"core.user.pins.restore","input":{"version":pins["version"]}},
         {"key":"core.user.landing.restore","input":{"version":landing["version"]}},
         {"key":"base.dashboard_agent.restore","input":{"version":dashboard["grid"]["version"],"region":"grid"}},
         {"key":"base.dashboard_agent.restore","input":{"version":dashboard["sections"]["version"],"region":"sections"}}
     ]);
     connector.write(db, &restore).await?;
+    let withdraw_scope =
+        browser
+            .clone()
+            .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(
+                saved["label"].as_str().unwrap_or_default(),
+            ));
+    pages
+        .commit(
+            db,
+            &bilibi_agent_api::page::Call {
+                scope: &withdraw_scope,
+                credential: &login.token,
+                service: "base/tiling.pages",
+                event: "confirm_delete_layout",
+                contract: "base.tiling.withdraw",
+            },
+            json!({"company_id":company,"slug":saved["slug"],"version":saved["version"]}),
+        )
+        .await?;
     assert_eq!(
         connector.read(db, "base.tiling.manage").await?["layouts"],
         json!([])
@@ -444,7 +471,7 @@ async fn main() -> Result<()> {
         "SELECT count(*) FROM base_audit_mutations m WHERE m.tenant_id=$1 AND m.auditable_type IN ('base/settings','user_pin') AND EXISTS (SELECT 1 FROM base_audit_actions a WHERE a.tenant_id=m.tenant_id AND a.trace_id=m.trace_id AND a.event='base.agent_api.write' AND a.payload->>'agent_connection'=$2)",
         &[&scope.tenant(), &authority.claims.connection.to_string()],
     ).await?;
-    assert!(audit.get::<_, i64>(0) >= 12, "missing agent audit evidence");
+    assert!(audit.get::<_, i64>(0) >= 11, "missing agent audit evidence");
     println!(
         "PASS workspace publishing, role visibility, forbidden tile refusal and stale review refusal; account pins, landing and dashboard set/restore; isolated reads and audited connector writes."
     );

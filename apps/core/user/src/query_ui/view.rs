@@ -59,23 +59,29 @@ fn flash(success: &str, error: &str) -> Result<Html> {
         },
     })
 }
-#[derive(Template)]
-#[template(
-    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="delete-query-confirm", consequence=consequence, detail="Its saved SQL and parameters are removed. This cannot be undone.", confirm="Delete", working="Deleting…", confirm_event="delete", cancel_event="cancel_delete", confirm_key=key) %}{% endcall %}"#,
-    ext = "html"
-)]
-struct DeleteConfirmation {
-    consequence: String,
-    key: String,
-}
-fn confirm(pending: Option<&DeleteTarget>) -> Result<Html> {
+fn confirm(pending: Option<&DeleteTarget>, phrase_error: &str) -> Result<Html> {
     let Some(query) = pending else {
         return Ok(Html::EMPTY);
     };
-    fragment(&DeleteConfirmation {
-        consequence: format!("Query “{}” will be deleted.", query.name),
-        key: rendered_key(query.id, query.version),
-    })
+    let consequence = format!("Delete “{}”?", query.name);
+    ConfirmDialog {
+        id: "delete-query-confirm",
+        consequence: &consequence,
+        detail: "This database query and its parameters cannot be restored.",
+        confirm: "Delete",
+        working: "Deleting…",
+        confirm_event: "delete",
+        cancel_event: "cancel_delete",
+    }
+    .typed_with_key(
+        &ConfirmPhrase::new(
+            "delete-query-phrase",
+            bilibi_tenancy::deletion_phrase(&query.name),
+        )
+        .error(phrase_error),
+        &rendered_key(query.id, query.version),
+    )
+    .map_err(|_| Error::Internal)
 }
 pub(super) async fn index(
     db: &Db,
@@ -86,6 +92,7 @@ pub(super) async fn index(
     found: queries::QueryPage,
     editor: bool,
     pending: Option<&DeleteTarget>,
+    phrase_error: &str,
     success: &str,
     error: &str,
 ) -> Result<String> {
@@ -215,7 +222,7 @@ pub(super) async fn index(
             )],
         ))?,
         table: fragment(&table)?,
-        confirm: confirm(pending)?,
+        confirm: confirm(pending, phrase_error)?,
     }
     .render()
     .map_err(|_| Error::Internal)
@@ -474,7 +481,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
             Some(result) => results(state, result)?,
             None => Html::EMPTY,
         },
-        confirm: confirm(state.pending.as_ref())?,
+        confirm: confirm(state.pending.as_ref(), &state.phrase_error)?,
     }
     .render()
     .map_err(|_| Error::Internal)

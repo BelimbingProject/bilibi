@@ -483,6 +483,23 @@ impl Telemetry {
         Ok(Ok(after))
     }
 
+    /// Number of machines recorded for `broker_id` in the caller's tenant.
+    pub(crate) async fn broker_machine_count(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        broker_id: i64,
+    ) -> Result<i64> {
+        let count: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_telemetry_machines WHERE tenant_id=$1 AND broker_id=$2",
+                &[&scope.tenant(), &broker_id],
+            )
+            .await?
+            .get(0);
+        Ok(count)
+    }
+
     /// Removes a broker with its machines and history. It leaves every list at
     /// once; the listener deletes the rows in batches and then stops.
     pub async fn remove(
@@ -505,6 +522,7 @@ impl Telemetry {
         if before.version != version {
             return Err(Error::Conflict);
         }
+        scope.confirm_deletion(&before.name)?;
         let old = before.facts();
         tx.mutate(move |sql| {
             Box::pin(async move {

@@ -18,8 +18,8 @@ use bilibi_ui::{
     choices,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, ActionLink, Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card,
-    ColumnsOutcome, ConfirmDialog, Fact, Facts, Field, FlashMap, Header, Html, IconButton,
-    IconKind, InputKind, ListColumns, MultiSelect, StatusKind, Tab, Tabs,
+    ColumnsOutcome, ConfirmDialog, ConfirmPhrase, Fact, Facts, Field, FlashMap, Header, Html,
+    IconButton, IconKind, InputKind, ListColumns, MultiSelect, StatusKind, Tab, Tabs,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -175,6 +175,7 @@ pub(crate) struct Show {
     /// the same bounds, are not offered; Prepare is.
     too_heavy: bool,
     confirm: Option<Confirm>,
+    phrase_error: String,
     flash: Option<(StatusKind, String)>,
     schedule: schedule::Draft,
 }
@@ -310,6 +311,7 @@ impl Show {
             as_rows: false,
             too_heavy: false,
             confirm: None,
+            phrase_error: String::new(),
             flash: None,
             schedule: schedule::Draft::default(),
         };
@@ -656,9 +658,13 @@ impl Show {
             }
             "request_copy" => self.confirm = Some(Confirm::Copy),
             "request_delete" if report.owned => {
+                self.phrase_error.clear();
                 self.confirm = Some(Confirm::Delete(shown.unwrap_or(report.version)))
             }
-            "cancel_confirm" => self.confirm = None,
+            "cancel_confirm" => {
+                self.phrase_error.clear();
+                self.confirm = None;
+            }
             "copy" if self.confirm == Some(Confirm::Copy) => {
                 self.confirm = None;
                 match self
@@ -690,11 +696,14 @@ impl Show {
                 let Some(Confirm::Delete(version)) = self.confirm.take() else {
                     return Ok(None);
                 };
+                let call_scope = scope
+                    .clone()
+                    .presenting_deletion_phrase(ConfirmPhrase::posted(value));
                 match self
                     .pages
                     .submit(
                         db,
-                        scope,
+                        &call_scope,
                         credential,
                         "delete",
                         "base.reports.delete",
@@ -707,6 +716,10 @@ impl Show {
                             super::INDEX.into(),
                             Some(format!("{} was deleted.", report.name)),
                         )));
+                    }
+                    Err(bilibi_agent_api::Error::Backend(Error::Refused(line))) => {
+                        self.phrase_error = line;
+                        self.confirm = Some(Confirm::Delete(version));
                     }
                     Err(error) => self.refused(refusal(error, "change this report")?),
                 }
@@ -961,15 +974,59 @@ impl Show {
                 cancel_event: "cancel_confirm",
             }.destructive())?,
             Some(Confirm::Delete(_)) => {
-                let consequence = format!("Delete {}?", report.name);
-                render(ConfirmDialog{ id: "report-delete-confirm",
+                let schedules = self
+                    .pages
+                    .reports
+                    .schedule_count(db, scope, report.id)
+                    .await
+                    .map_err(page_error)?;
+                let roles = report.role_ids.len();
+                let audience = if report.shared_with_everyone {
+                    Some("everyone who can run reports".to_owned())
+                } else if roles == 1 {
+                    Some("1 role".to_owned())
+                } else if roles > 1 {
+                    Some(format!("{roles} roles"))
+                } else {
+                    None
+                };
+                let sched = match schedules {
+                    0 => None,
+                    1 => Some("1 delivery schedule".to_owned()),
+                    n => Some(format!("{n} delivery schedules")),
+                };
+                let detail = match (audience, sched) {
+                    (None, None) => {
+                        "Removes this saved report definition and cannot be restored.".to_owned()
+                    }
+                    (Some(aud), None) => {
+                        format!("Removes access for {aud}, and the report cannot be restored.")
+                    }
+                    (None, Some(s)) => {
+                        format!("Stops {s} and removes this report, which cannot be restored.")
+                    }
+                    (Some(aud), Some(s)) => format!(
+                        "Stops {s}, removes access for {aud}, and cannot be restored."
+                    ),
+                };
+                let consequence = format!("Delete “{}”?", report.name);
+                ConfirmDialog {
+                    id: "report-delete-confirm",
                     consequence: &consequence,
-                    detail: "It disappears for everyone it is shared with. This cannot be undone.",
+                    detail: &detail,
                     confirm: "Delete",
                     working: "Deleting…",
                     confirm_event: "delete",
                     cancel_event: "cancel_confirm",
-                }.destructive())?
+                }
+                .typed(
+                    &ConfirmPhrase::new(
+                        "report-delete-phrase",
+                        bilibi_tenancy::deletion_phrase(&report.name),
+                    )
+                    .error(&self.phrase_error),
+                )
+                .map_err(|_| Error::Internal)?
             }
             None => Html::EMPTY,
         };

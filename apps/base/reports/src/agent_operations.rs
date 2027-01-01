@@ -404,6 +404,11 @@ impl WriteHandler for Write {
                     if !current.owned {
                         return Err(ReportError::NotOwner.into());
                     }
+                    if !scope.person_acting() {
+                        return Err(AgentError::Backend(Error::from(
+                            bilibi_tenancy::DeletionRefusal::NotAPerson,
+                        )));
+                    }
                     json!({"summary": format!("Delete the report {}; people it is shared with lose it too", current.name), "version": current.version})
                 }
                 Self::Subscribe => {
@@ -427,6 +432,24 @@ impl WriteHandler for Write {
                 }
             };
             Ok(value.into())
+        })
+    }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        _input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if matches!(self, Self::Delete) && !scope.person_acting() {
+                return Err(AgentError::Backend(Error::from(
+                    bilibi_tenancy::DeletionRefusal::NotAPerson,
+                )));
+            }
+            Ok(())
         })
     }
     fn commit<'a>(

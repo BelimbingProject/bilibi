@@ -30,9 +30,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, BuiltinColumn, ColumnType, ConfirmDialog, EmptyState, Facts, FilterToolbar, FlashMap,
-    FlexRow, Html, Instant, ListSpec, ListState, PageCounts, Pagination, RowMode, StatusKind, Tab,
-    TableEmpty, Tabs, ToolbarControl, NO_FLASH,
+    params, BuiltinColumn, ColumnType, ConfirmDialog, ConfirmPhrase, EmptyState, Facts,
+    FilterToolbar, FlashMap, FlexRow, Html, Instant, ListSpec, ListState, PageCounts, Pagination,
+    RowMode, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl, NO_FLASH,
 };
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -674,6 +674,7 @@ struct Show {
     id: String,
     payload: Option<String>,
     confirming: bool,
+    phrase_error: String,
     flash: Option<(StatusKind, String)>,
 }
 
@@ -684,6 +685,7 @@ impl Show {
             id,
             payload: None,
             confirming: false,
+            phrase_error: String::new(),
             flash: None,
         }
     }
@@ -736,19 +738,34 @@ impl Show {
             }
         }
         let dialog = if self.confirming {
-            render(
-                ConfirmDialog {
-                    id: "exchange-delete-confirm",
-                    consequence:
-                        "This exchange and any retained payload will be permanently deleted.",
-                    detail: "The record cannot be restored.",
-                    confirm: "Delete",
-                    working: "Deleting…",
-                    confirm_event: "delete",
-                    cancel_event: "cancel_delete",
+            let consequence = format!("Delete exchange “{}”?", exchange.id);
+            let call_summary = match exchange.method.as_deref().filter(|m| !m.is_empty()) {
+                Some(method) if !exchange.path.is_empty() => {
+                    format!("{method} {}", exchange.path)
                 }
-                .destructive(),
-            )?
+                _ if !exchange.operation.is_empty() => exchange.operation.clone(),
+                _ => "API call".to_owned(),
+            };
+            let detail = format!(
+                "Deletes this {call_summary} record and saved request details, and cannot be restored."
+            );
+            ConfirmDialog {
+                id: "exchange-delete-confirm",
+                consequence: &consequence,
+                detail: &detail,
+                confirm: "Delete",
+                working: "Deleting…",
+                confirm_event: "delete",
+                cancel_event: "cancel_delete",
+            }
+            .typed(
+                &ConfirmPhrase::new(
+                    "exchange-delete-phrase",
+                    bilibi_tenancy::deletion_phrase(&exchange.id),
+                )
+                .error(&self.phrase_error),
+            )
+            .map_err(|_| Error::Internal)?
         } else {
             Html::EMPTY
         };
@@ -810,14 +827,23 @@ impl Show {
                     ),
                 }
             }
-            "confirm_delete" => self.confirming = true,
-            "cancel_delete" => self.confirming = false,
+            "confirm_delete" => {
+                self.phrase_error.clear();
+                self.confirming = true;
+            }
+            "cancel_delete" => {
+                self.phrase_error.clear();
+                self.confirming = false;
+            }
             "delete" => {
                 self.confirming = false;
+                let call_scope = scope
+                    .clone()
+                    .presenting_deletion_phrase(ConfirmPhrase::posted(value));
                 match crate::agent::delete_from_page(
                     &self.pages.contracts,
                     db,
-                    scope,
+                    &call_scope,
                     credential,
                     &self.id,
                 )
@@ -828,6 +854,10 @@ impl Show {
                         return Ok(Some(INDEX_PATH.to_owned()));
                     }
                     Err(Error::Unauthorized) => return Err(Error::Unauthorized),
+                    Err(Error::Refused(line)) => {
+                        self.phrase_error = line;
+                        self.confirming = true;
+                    }
                     Err(error) => self.flash(
                         StatusKind::Error,
                         format!("Exchange could not be deleted: {}.", reason(&error)),

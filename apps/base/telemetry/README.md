@@ -81,7 +81,7 @@ A broker on a private network is refused until the operator allows it: System Se
 | `readings`, `last_day` | History |
 | `brokers`, `broker`, `create`, `update`, `remove` | Broker settings |
 
-AI agents use `base.telemetry.broker.*`, `base.telemetry.machine.list`, `base.telemetry.machine.get` and `base.telemetry.reading.list`.
+AI agents use `base.telemetry.broker.*` (except `base.telemetry.broker.delete`, which deletes machines and history permanently and requires a person to type `"permanently delete <name>"` on the Brokers tab), `base.telemetry.machine.list`, `base.telemetry.machine.get` and `base.telemetry.reading.list`.
 
 | Capability | Allows |
 | --- | --- |

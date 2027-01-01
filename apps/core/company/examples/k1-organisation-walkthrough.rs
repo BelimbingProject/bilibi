@@ -470,10 +470,19 @@ async fn main() -> Result<(), Error> {
             .await
             .map_err(|e| e.to_string()),
     );
+    let confirm_delete = manager
+        .clone()
+        .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(&rnd.name));
     show(
         "delete the department",
         companies
-            .delete_department(db, &manager, 1, department.id, department.version + 1)
+            .delete_department(
+                db,
+                &confirm_delete,
+                1,
+                department.id,
+                department.version + 1,
+            )
             .await
             .map_err(|e| e.to_string()),
     );

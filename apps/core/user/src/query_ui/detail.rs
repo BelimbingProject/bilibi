@@ -43,6 +43,7 @@ pub(super) struct Detail {
     /// What the page a redirect lands on shows.
     landing: Option<(StatusKind, String)>,
     pub pending: Option<DeleteTarget>,
+    pub phrase_error: String,
     pub dirty: bool,
 }
 impl Detail {
@@ -125,6 +126,7 @@ impl Detail {
             success: String::new(),
             landing: None,
             pending: None,
+            phrase_error: String::new(),
             dirty: false,
         };
         if !state.draft.sql_query.trim().is_empty() {
@@ -373,6 +375,7 @@ impl Detail {
                     return Err(Error::Invalid);
                 }
                 if kind == "request_delete" {
+                    self.phrase_error.clear();
                     match self
                         .pages
                         .review_delete(db, scope, credential, id, version)
@@ -402,17 +405,23 @@ impl Detail {
                     }
                 }
             }
-            "cancel_delete" => self.pending = None,
+            "cancel_delete" => {
+                self.pending = None;
+                self.phrase_error.clear();
+            }
             "delete" => {
                 if let Some(query) = self
                     .pending
                     .take_if(|query| query.matches_confirmation(get("key")))
                 {
+                    let call_scope = scope
+                        .clone()
+                        .presenting_deletion_phrase(ConfirmPhrase::posted(value));
                     match self
                         .pages
                         .write(
                             db,
-                            scope,
+                            &call_scope,
                             credential,
                             kind,
                             operations::DELETE,
@@ -426,6 +435,10 @@ impl Detail {
                                 format!("Query “{}” was deleted.", query.name),
                             ));
                             return Ok(Some(ROOT.into()));
+                        }
+                        Err(AgentError::Backend(Error::Refused(line))) => {
+                            self.phrase_error = line;
+                            self.pending = Some(query);
                         }
                         Err(error) => self.error = write_message(error, "delete")?,
                     }

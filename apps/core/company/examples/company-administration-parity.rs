@@ -353,6 +353,9 @@ async fn main() -> Result<(), Error> {
         .reconcile(db)
         .await?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+    let contracts = app
+        .services
+        .get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let pages = app.services.get::<Pages>(SERVICE)?;
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let registry = app
@@ -653,18 +656,38 @@ async fn main() -> Result<(), Error> {
             let requested = click(&page, &format!("delete-dept-{browser_department}")).await?;
             assert_eq!(requested["type"], "request_delete");
             let confirm = browser.send(db, &mut departments, Some(requested)).await?;
-            let confirmed = click(&confirm, "delete-dept-confirm-confirm").await?;
-            assert_eq!(confirmed["type"], "delete");
-            browser.send(db, &mut departments, Some(confirmed)).await?;
-            ai_write(
-                db,
-                &plans,
-                &agent,
-                &agent_scope,
-                DEPARTMENT_DELETE,
-                json!({"company_id":1,"department_id":agent_department,"version":row["version"]}),
+            let confirmed = submit_form(
+                &confirm,
+                "delete-dept-confirm-form",
+                json!({"deletion_phrase": bilibi_tenancy::deletion_phrase("Parity renamed")}),
             )
             .await?;
+            assert_eq!(confirmed["type"], "delete");
+            browser.send(db, &mut departments, Some(confirmed)).await?;
+            let ai_refused = plans
+                .preview(
+                    db,
+                    &agent,
+                    &[PlannedOperation {
+                        key: DEPARTMENT_DELETE.into(),
+                        input: json!({"company_id":1,"department_id":agent_department,"version":row["version"]}),
+                    }],
+                )
+                .await?;
+            assert_eq!(ai_refused["valid"], false, "{ai_refused}");
+            assert!(ai_refused["results"][0]["error"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with(bilibi_tenancy::ONLY_A_PERSON)));
+            let page = browser.send(db, &mut departments, None).await?;
+            let requested = click(&page, &format!("delete-dept-{agent_department}")).await?;
+            let confirm = browser.send(db, &mut departments, Some(requested)).await?;
+            let confirmed = submit_form(
+                &confirm,
+                "delete-dept-confirm-form",
+                json!({"deletion_phrase": bilibi_tenancy::deletion_phrase("Parity renamed")}),
+            )
+            .await?;
+            browser.send(db, &mut departments, Some(confirmed)).await?;
             let events = [
                 DEPARTMENT_CREATE,
                 DEPARTMENT_STATUS,
@@ -937,6 +960,7 @@ async fn main() -> Result<(), Error> {
     restrictions(
         db,
         &plans,
+        &contracts,
         &registry,
         &browser,
         (&agent, &agent_scope),
@@ -1153,6 +1177,7 @@ async fn mixed_plans(
 async fn restrictions(
     db: &mut Db,
     plans: &Plans,
+    contracts: &bilibi_agent_api::page::PageContracts,
     registry: &bilibi_agent_api::Registry,
     browser: &Browser<'_>,
     (agent, scope): (&Agent<'_>, &Scope),
@@ -1222,7 +1247,21 @@ async fn restrictions(
         key: DEPARTMENT_DELETE.into(),
         input: json!({"company_id":1,"department_id":department_id,"version":version}),
     }];
-    let review = plans.preview(db, agent, &remove).await?;
+    let ai_refused = plans.preview(db, agent, &remove).await?;
+    assert_eq!(ai_refused["valid"], false, "{ai_refused}");
+    let review = contracts
+        .preview(
+            db,
+            &bilibi_agent_api::page::Call {
+                scope: browser.scope,
+                credential: browser.token,
+                service: "core/company.pages",
+                event: "delete",
+                contract: DEPARTMENT_DELETE,
+            },
+            json!({"company_id":1,"department_id":department_id,"version":version}),
+        )
+        .await?;
     let removed = &review["results"][0]["preview"]["result"]["changes"][0]["from"];
     assert_eq!(removed["status"], restricted, "{review}");
     assert_eq!(removed["type_code"], restricted, "{review}");

@@ -426,6 +426,9 @@ impl QueryService {
         self.write_gate(tx.sql(), actor).await?;
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, Some(version), true).await?;
+        actor
+            .confirm_deletion(&old.name)
+            .map_err(|refusal| QueryError::Other(refusal.into()))?;
         tx.sql()
             .execute(
                 "DELETE FROM user_database_queries WHERE tenant_id=$1 AND user_id=$2 AND id=$3",

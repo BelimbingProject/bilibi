@@ -617,7 +617,15 @@ async fn main() -> DbResult<()> {
         );
         show(
             "operator admin deletes",
-            integration.delete(client, &admin, id).await,
+            integration
+                .delete(
+                    client,
+                    &admin
+                        .clone()
+                        .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(id)),
+                    id,
+                )
+                .await,
         );
         show(
             "deleted row",
@@ -1014,30 +1022,27 @@ async fn main() -> DbResult<()> {
     )
     .await?;
     check(
-        "operator delete plan valid",
-        del_plan["result"]["structuredContent"]["valid"] == true,
+        "AI connection cannot preview delete without a person",
+        del_plan["result"]["isError"] == false
+            && del_plan["result"]["structuredContent"]["valid"] == false
+            && del_plan["result"]["structuredContent"]["results"][0]["error"]["code"] == "rejected"
+            && del_plan["result"]["structuredContent"]["results"][0]["error"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with(bilibi_tenancy::ONLY_A_PERSON)),
         del_plan["result"]["structuredContent"]["results"].to_string(),
     );
-    let del_commit = mcp_call(
-        db,
-        &registry,
-        &plans,
-        &step_up,
-        &reviews,
-        &op_agent,
-        &op_auth,
-        "commit",
-        json!({ "request_key":del_plan["result"]["structuredContent"]["request_key"], "operations": [{ "key": DELETE_EXCHANGE, "input": { "id": seed_a_id } }] }),
-    )
-    .await?;
-    check(
-        "operator delete commit deleted row",
-        del_commit["result"]["isError"] == false
-            && del_commit["result"]["structuredContent"]["results"][0]["result"]["result"]
-                ["deleted"]
-                == true,
-        format!("{del_commit}"),
-    );
+    {
+        let op_client = db.get_mut().await?;
+        integration
+            .delete(
+                op_client,
+                &admin
+                    .clone()
+                    .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(&seed_a_id)),
+                &seed_a_id,
+            )
+            .await?;
+    }
     let gone = mcp_call(
         db,
         &registry,
@@ -1109,12 +1114,30 @@ async fn main() -> DbResult<()> {
         confirm.html.contains("exchange-delete-confirm"),
         String::new(),
     );
+    let refused = page
+        .update(LiveRequest {
+            db,
+            scope: &browser_scope,
+            credential: &browser_token,
+            input: LiveInput::Event(&json!({ "type": "delete", "deletion_phrase": "wrong" })),
+        })
+        .await?;
+    check(
+        "wrong deletion phrase keeps typed confirmation open",
+        refused.redirect.is_none()
+            && refused.html.contains("exchange-delete-confirm")
+            && refused.html.contains("permanently delete"),
+        refused.html.clone(),
+    );
     let done = page
         .update(LiveRequest {
             db,
             scope: &browser_scope,
             credential: &browser_token,
-            input: LiveInput::Event(&json!({ "type": "delete" })),
+            input: LiveInput::Event(&json!({
+                "type": "delete",
+                "deletion_phrase": bilibi_tenancy::deletion_phrase(&seed_b_id),
+            })),
         })
         .await?;
     check(

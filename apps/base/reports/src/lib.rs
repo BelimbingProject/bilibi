@@ -1564,6 +1564,9 @@ impl Reports {
         version: i64,
     ) -> Outcome<()> {
         let before = self.owned(tx, scope, id, version, AUTHOR).await?;
+        scope
+            .confirm_deletion(&before.name)
+            .map_err(|refusal| ReportError::Database(Error::from(refusal)))?;
         let tenant = scope.tenant();
         let deleted = tx
             .mutate(move |sql| {

@@ -331,6 +331,7 @@ Render it from `StepUp::inline_prompt`, which says whether to hide it or show th
 let phrase = bilibi_tenancy::deletion_phrase(name);
 ConfirmDialog { /* consequence, detail, confirm, events */ }
     .typed(&ConfirmPhrase::new("item-phrase", phrase).error(&self.phrase_error))?;
+// or `.typed_with_key(..., &key)` when the submit also carries a versioned record key
 // on confirm_event, which is the dialog form's submit
 let scope = request.scope.clone().presenting_deletion_phrase(ConfirmPhrase::posted(event));
 // in the owner, where it deletes, before any 2FA check

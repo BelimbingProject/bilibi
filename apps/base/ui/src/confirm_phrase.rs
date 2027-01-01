@@ -1,5 +1,5 @@
 //! The box a person types into before a deletion nothing can undo.
-use crate::{ConfirmDialog, Field, Form, Html, Modal, ModalWidth};
+use crate::{ConfirmDialog, Field, Form, Html, InputKind, Modal, ModalWidth};
 use askama::Template;
 use serde_json::Value;
 
@@ -68,6 +68,16 @@ impl ConfirmDialog<'_> {
     /// carries the text. Anything that can be restored keeps
     /// [`destructive`](Self::destructive).
     pub fn typed(self, phrase: &ConfirmPhrase) -> askama::Result<Html> {
+        self.render_typed(phrase, None)
+    }
+
+    /// Like [`typed`](Self::typed), and carries `key` in a hidden field so a
+    /// list or shared action page verifies it acts on the opened record revision.
+    pub fn typed_with_key(self, phrase: &ConfirmPhrase, key: &str) -> askama::Result<Html> {
+        self.render_typed(phrase, Some(key))
+    }
+
+    fn render_typed(self, phrase: &ConfirmPhrase, key: Option<&str>) -> askama::Result<Html> {
         let mut actions = Html::render(&crate::Button {
             id: &format!("{}-cancel", self.id),
             button_type: "button",
@@ -83,10 +93,20 @@ impl ConfirmDialog<'_> {
             body: Html::text(self.confirm),
             ..crate::Button::default()
         })?);
+        let mut body = match key {
+            Some(key) => Html::render(
+                &Field::named("key")
+                    .id(format!("{}-key", self.id))
+                    .kind(InputKind::Hidden)
+                    .value(key),
+            )?,
+            None => Html::EMPTY,
+        };
+        body.push(&Html::render(phrase)?);
         let form = Html::render(&Form {
             id: &format!("{}-form", self.id),
             event: self.confirm_event,
-            body: Html::render(phrase)?,
+            body,
             actions,
             ..Form::default()
         })?;

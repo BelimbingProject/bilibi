@@ -810,6 +810,8 @@ impl Integration {
     ) -> Result<Summary> {
         authorize_key(tx.sql(), scope, LIST).await?;
         authorize_key(tx.sql(), scope, DELETE).await?;
+        let target = self.get(tx.sql(), scope, id).await?;
+        scope.confirm_deletion(&target.id)?;
         let tenant = visible_tenant(tx.sql(), scope).await?;
         let id = id.to_string();
         tx.mutate(move |sql| {

@@ -24,8 +24,6 @@
 {% endcall %}
 {% endcall %}
 {%- endif %}
-{%- if pending_delete %}
-{% call dialog::confirm_dialog(id="shared-workspace-delete-confirmation", consequence="The shared workspace will be deleted for everyone in this company.", detail="This cannot be undone.", confirm="Delete", working="Deleting…", confirm_event="confirm_delete_layout", cancel_event="cancel_delete_layout") %}{% endcall %}
-{%- endif %}
+{{ delete_dialog }}
 {% endcall %}
 </div>

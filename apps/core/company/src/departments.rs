@@ -434,6 +434,9 @@ pub async fn delete(
     if before.version != version {
         return Err(WriteError::Stale);
     }
+    scope
+        .confirm_deletion(&before.type_name)
+        .map_err(|refusal| WriteError::Access(refusal.into()))?;
     let tenant = scope.tenant();
     tx.mutate(move |sql| {
         Box::pin(async move {

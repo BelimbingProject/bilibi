@@ -15,9 +15,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, ActionLink, Alert, BuiltinColumn, Card, Cell, FlashMap, FlexRow, FlexTable, Header,
-    Html, IconButton, Instant, ListColumns, ListSpec, ListState, Pagination, StatusKind,
-    TableEmpty, NO_FLASH,
+    params, ActionLink, Alert, BuiltinColumn, Card, Cell, ConfirmDialog, ConfirmPhrase, FlashMap,
+    FlexRow, FlexTable, Header, Html, IconButton, Instant, ListColumns, ListSpec, ListState,
+    Pagination, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde_json::Value;
 use std::{
@@ -61,6 +61,16 @@ impl Item {
         format!("{}@{}", self.key(), self.row.revision)
     }
 }
+#[derive(Clone)]
+struct PendingConfirm {
+    item: Item,
+    summary: String,
+    deletion_phrase: Option<String>,
+    deletion_title: Option<String>,
+    deletion_detail: Option<String>,
+    phrase_error: String,
+}
+
 #[derive(Template)]
 #[template(
     source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="customisations-confirm", consequence=title, detail=detail, confirm=action.label, working="Working…", confirm_event=action.event, cancel_event="cancel_confirm", confirm_key=key) %}{% endcall %}"#,
@@ -123,7 +133,7 @@ struct Index {
     list: ListState,
     columns: ListColumns,
     items: Vec<Item>,
-    confirm: Option<(Item, String)>,
+    confirm: Option<PendingConfirm>,
     flash: Option<(StatusKind, String)>,
     reload_shell: bool,
     shown: usize,
@@ -213,7 +223,29 @@ impl Index {
                             let preview = &reply["results"][0]["preview"];
                             let facts = preview.get("result").unwrap_or(preview);
                             let summary = facts["summary"].as_str().unwrap_or_default();
-                            self.confirm = Some((item, summary.trim().to_owned()));
+                            let deletion_phrase = facts["deletion_phrase"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            let deletion_title = facts["deletion_title"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            let deletion_detail = facts["deletion_detail"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            self.confirm = Some(PendingConfirm {
+                                item,
+                                summary: summary.trim().to_owned(),
+                                deletion_phrase,
+                                deletion_title,
+                                deletion_detail,
+                                phrase_error: String::new(),
+                            });
                         }
                         Ok(reply) => {
                             let detail = reply["results"][0]["error"]["fields"]
@@ -249,27 +281,45 @@ impl Index {
             }
             "cancel_confirm" => self.confirm = None,
             event if event.starts_with("customisation.") => {
-                let Some((item, _)) = self.confirm.take_if(|(item, _)| {
-                    item.action.is_some_and(|action| event == action.event)
-                        && value["key"].as_str() == Some(item.action_key().as_str())
+                let Some(mut pending) = self.confirm.take_if(|pending| {
+                    pending
+                        .item
+                        .action
+                        .is_some_and(|action| event == action.event)
+                        && value["key"].as_str() == Some(pending.item.action_key().as_str())
                 }) else {
                     return Ok(());
                 };
-                let action = item.action.ok_or(Error::Internal)?;
+                let action = pending.item.action.ok_or(Error::Internal)?;
+                let call_scope = scope
+                    .clone()
+                    .presenting_deletion_phrase(ConfirmPhrase::posted(value));
                 let call = Call {
-                    scope,
+                    scope: &call_scope,
                     credential,
                     service: CUSTOMISATIONS,
                     event: action.event,
                     contract: action.operation,
                 };
-                let message = match self.pages.contracts.commit(db, &call, item.row.input).await {
+                let message = match self
+                    .pages
+                    .contracts
+                    .commit(db, &call, pending.item.row.input.clone())
+                    .await
+                {
                     Ok(_) => {
                         self.flash =
                             Some((StatusKind::Success, "The customisation was changed.".into()));
                         if event == "customisation.branding" {
                             self.reload_shell = true;
                         }
+                        return Ok(());
+                    }
+                    Err(ContractError::Backend(Error::Refused(message)))
+                        if pending.deletion_phrase.is_some() =>
+                    {
+                        pending.phrase_error = message;
+                        self.confirm = Some(pending);
                         return Ok(());
                     }
                     Err(ContractError::PlanRejected(_)) => bilibi_ui::stale_record().into(),
@@ -332,7 +382,7 @@ impl Index {
                 if self
                     .confirm
                     .as_ref()
-                    .is_some_and(|(item, _)| std::ptr::eq(item.section, *section))
+                    .is_some_and(|pending| std::ptr::eq(pending.item.section, *section))
                 {
                     self.confirm = None;
                 }
@@ -560,22 +610,51 @@ impl Index {
     }
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let (body, restricted) = self.current(db, scope).await?;
-        let dialog = if let Some((item, preview)) = &self.confirm {
-            let action = item.action.ok_or(Error::Internal)?;
-            render(UndoDialog {
-                title: format!(
-                    "{}: {}?",
-                    action.label,
-                    item.row.description.lines().next().unwrap_or_default()
-                ),
-                action,
-                key: item.action_key(),
-                detail: if preview.is_empty() {
-                    action.detail.to_owned()
-                } else {
-                    format!("{} {preview}", action.detail)
-                },
-            })?
+        let dialog = if let Some(pending) = &self.confirm {
+            let action = pending.item.action.ok_or(Error::Internal)?;
+            let title = format!(
+                "{}: {}?",
+                action.label,
+                pending
+                    .item
+                    .row
+                    .description
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+            );
+            let detail = if pending.summary.is_empty() {
+                action.detail.to_owned()
+            } else {
+                format!("{} {}", action.detail, pending.summary)
+            };
+            let key = pending.item.action_key();
+            if let Some(phrase) = &pending.deletion_phrase {
+                let consequence = pending.deletion_title.as_deref().unwrap_or(&title);
+                let detail = pending.deletion_detail.as_deref().unwrap_or(&detail);
+                ConfirmDialog {
+                    id: "customisations-confirm",
+                    consequence,
+                    detail,
+                    confirm: "Delete",
+                    working: "Deleting…",
+                    confirm_event: action.event,
+                    cancel_event: "cancel_confirm",
+                }
+                .typed_with_key(
+                    &ConfirmPhrase::new("customisations-confirm-phrase", phrase)
+                        .error(&pending.phrase_error),
+                    &key,
+                )
+                .map_err(|_| Error::Internal)?
+            } else {
+                render(UndoDialog {
+                    title,
+                    action,
+                    key,
+                    detail,
+                })?
+            }
         } else {
             Html::EMPTY
         };

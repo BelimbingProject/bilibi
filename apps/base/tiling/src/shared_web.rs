@@ -19,8 +19,9 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     lists::EmptyState,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ButtonVariant, Choice, Field, FlashMap, FlexRow, FlexTable, Html, IconButton,
-    ListColumns, MultiSelect, RadioGroup, StatusKind, TableEmpty, NO_FLASH,
+    Button, ButtonVariant, Choice, ConfirmDialog, ConfirmPhrase, Field, FlashMap, FlexRow,
+    FlexTable, Html, IconButton, ListColumns, MultiSelect, RadioGroup, StatusKind, TableEmpty,
+    NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -50,7 +51,10 @@ enum Event {
         slug: String,
     },
     CancelDeleteLayout,
-    ConfirmDeleteLayout,
+    ConfirmDeleteLayout {
+        #[serde(default)]
+        deletion_phrase: String,
+    },
     Grid {
         #[serde(flatten)]
         params: HashMap<String, String>,
@@ -73,6 +77,7 @@ pub(crate) struct SharedPage {
     columns: KeptColumns,
     show_publish: bool,
     pending_delete: Option<(i64, Entry)>,
+    phrase_error: String,
     flash: Option<(StatusKind, String)>,
 }
 
@@ -116,6 +121,7 @@ impl SharedPage {
             columns,
             show_publish,
             pending_delete: None,
+            phrase_error: String::new(),
             flash: None,
         })
     }
@@ -223,18 +229,23 @@ impl SharedPage {
                     let company = bilibi_party_ids::OrganisationId::new(entry.company_id)
                         .map_err(|_| Error::Invalid)?;
                     self.show_publish = false;
+                    self.phrase_error.clear();
                     self.pending_delete = Some((company.get(), entry.clone()));
                 }
             }
-            Event::CancelDeleteLayout => self.pending_delete = None,
-            Event::ConfirmDeleteLayout => {
+            Event::CancelDeleteLayout => {
+                self.pending_delete = None;
+                self.phrase_error.clear();
+            }
+            Event::ConfirmDeleteLayout { deletion_phrase } => {
                 let Some((company, entry)) = self.pending_delete.take() else {
                     self.flash(StatusKind::Error, "You cannot manage shared workspaces.");
                     return Ok(());
                 };
                 let version = agent::version(Some(&entry));
+                let call_scope = scope.clone().presenting_deletion_phrase(&deletion_phrase);
                 let call = Call {
-                    scope,
+                    scope: &call_scope,
                     credential,
                     service: "base/tiling.pages",
                     event: "confirm_delete_layout",
@@ -249,9 +260,16 @@ impl SharedPage {
                     )
                     .await
                 {
-                    Ok(_) => self.reload(db, core, scope).await?,
+                    Ok(_) => {
+                        self.phrase_error.clear();
+                        self.reload(db, core, scope).await?;
+                    }
                     Err(ContractError::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized)
+                    }
+                    Err(ContractError::Backend(Error::Refused(line))) => {
+                        self.phrase_error = line;
+                        self.pending_delete = Some((company, entry));
                     }
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.flash(StatusKind::Error, "You cannot manage shared workspaces.");
@@ -418,6 +436,29 @@ impl SharedPage {
             && !self.tree.is_empty()
             && !self.companies.is_empty()
             && self.pending_delete.is_none();
+        let delete_dialog = match &self.pending_delete {
+            Some((_, entry)) => {
+                let detail = withdraw_detail(entry.roles.len());
+                ConfirmDialog {
+                    id: "shared-workspace-delete-confirmation",
+                    consequence: &format!("Delete “{}”?", entry.label),
+                    detail: &detail,
+                    confirm: "Delete",
+                    working: "Deleting…",
+                    confirm_event: "confirm_delete_layout",
+                    cancel_event: "cancel_delete_layout",
+                }
+                .typed(
+                    &ConfirmPhrase::new(
+                        "shared-workspace-delete-phrase",
+                        bilibi_tenancy::deletion_phrase(&entry.label),
+                    )
+                    .error(&self.phrase_error),
+                )
+                .map_err(internal)?
+            }
+            None => Html::EMPTY,
+        };
         SharedView {
             flash,
             header_actions,
@@ -428,10 +469,18 @@ impl SharedPage {
             label,
             roles,
             table: Html::render(&table).map_err(internal)?,
-            pending_delete: self.pending_delete.is_some(),
+            delete_dialog,
         }
         .render()
         .map_err(internal)
+    }
+}
+
+pub(crate) fn withdraw_detail(roles: usize) -> String {
+    match roles {
+        0 => "Removed for everyone in this company, and cannot be restored.".to_owned(),
+        1 => "Removed for 1 role in this company, and cannot be restored.".to_owned(),
+        n => format!("Removed for {n} roles in this company, and cannot be restored."),
     }
 }
 
@@ -447,7 +496,7 @@ struct SharedView<'a> {
     label: Field,
     roles: MultiSelect,
     table: Html,
-    pending_delete: bool,
+    delete_dialog: Html,
 }
 
 #[derive(Template)]

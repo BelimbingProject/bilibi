@@ -442,7 +442,7 @@ impl Broker {
             match tokio::time::timeout_at(until, self.seen.recv()).await {
                 Err(_) => return check(true, what),
                 Ok(Some(Seen::Publish { topic, .. })) if topic == wanted => {
-                    return check(false, what)
+                    return check(false, what);
                 }
                 Ok(_) => {}
             }
@@ -613,20 +613,22 @@ impl Proof {
     }
 }
 
-const FAILED_WITH: &str =
-    "SELECT COALESCE(bool_and(NOT connected AND last_error='CODE'), false) FROM base_telemetry_brokers";
+const FAILED_WITH: &str = "SELECT COALESCE(bool_and(NOT connected AND last_error='CODE'), false) FROM base_telemetry_brokers";
 fn failed_with(code: &str) -> String {
     FAILED_WITH.replace("CODE", code)
 }
 const COUNTED: &str = "SELECT bool_and(readings=(SELECT count(*) FROM base_telemetry_readings r WHERE r.broker_id=b.id)) FROM base_telemetry_brokers b";
-const CONNECTED: &str =
-    "SELECT COALESCE(bool_and(connected AND last_error IS NULL), false) FROM base_telemetry_brokers";
+const CONNECTED: &str = "SELECT COALESCE(bool_and(connected AND last_error IS NULL), false) FROM base_telemetry_brokers";
 
 fn online(machine: &str, yes: bool) -> String {
-    format!("SELECT count(*)=1 FROM base_telemetry_machines WHERE COALESCE(NULLIF(device_id,''),node_id)='{machine}' AND online={yes}")
+    format!(
+        "SELECT count(*)=1 FROM base_telemetry_machines WHERE COALESCE(NULLIF(device_id,''),node_id)='{machine}' AND online={yes}"
+    )
 }
 fn value(metric: &str, expected: &str) -> String {
-    format!("SELECT count(*)=1 FROM base_telemetry_metrics WHERE name='{metric}' AND value='{expected}'")
+    format!(
+        "SELECT count(*)=1 FROM base_telemetry_metrics WHERE name='{metric}' AND value='{expected}'"
+    )
 }
 
 async fn walk(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
@@ -1246,16 +1248,17 @@ async fn walk(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
                 .version
         };
         let client = db.get_mut().await?;
+        let operator = proof
+            .operator
+            .clone()
+            .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(&draft.name));
         let mut tx = proof
             .boundary
-            .begin(
-                client,
-                proof.operator.mutation_context("telemetry.walkthrough"),
-            )
+            .begin(client, operator.mutation_context("telemetry.walkthrough"))
             .await?;
         proof
             .telemetry
-            .remove(&mut tx, &proof.operator, id, version)
+            .remove(&mut tx, &operator, id, version)
             .await?;
         tx.commit().await?;
         let client = db.get().await?;

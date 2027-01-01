@@ -120,6 +120,25 @@ impl WriteHandler for Write {
     fn page(&self) -> Option<bilibi_agent_api::ResultPage> {
         Some(bilibi_agent_api::ResultPage::fixed(crate::web::PATH))
     }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        _input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if matches!(self.0, Act::Purge) && !scope.person_acting() {
+                return Err(bilibi_database::Error::from(
+                    bilibi_tenancy::DeletionRefusal::NotAPerson,
+                )
+                .into());
+            }
+            Ok(())
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -136,7 +155,7 @@ impl WriteHandler for Write {
                 .quarantined_file(client, scope, id)
                 .await
                 .map_err(refusal)?;
-            let name = file.original_filename.as_deref().unwrap_or("this file");
+            let name = crate::quarantine::display_filename(file.original_filename.as_deref());
             let requested = file.purge_requested_at.is_some();
             let summary = match self.0 {
                 Act::Rescan if requested => return Err(refusal(Error::Purged)),
@@ -159,6 +178,12 @@ impl WriteHandler for Write {
                 }
                 Act::Purge => return Err(refusal(Error::NotPurgeable)),
             };
+            if matches!(self.0, Act::Purge) && !scope.person_acting() {
+                return Err(bilibi_database::Error::from(
+                    bilibi_tenancy::DeletionRefusal::NotAPerson,
+                )
+                .into());
+            }
             let mut facts = file.to_json();
             facts["summary"] = json!(summary);
             Ok(facts.into())

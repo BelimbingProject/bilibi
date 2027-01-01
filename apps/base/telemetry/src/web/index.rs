@@ -13,9 +13,9 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
     params, BuiltinColumn, Button, ButtonVariant, Card, ColumnsOutcome, ConfirmDialog,
-    CreateButton, EmptyState, FilterToolbar, FlexRow, FlexTable, Header, Html, ListColumns,
-    ListSpec, ListState, PageCounts, Pagination, RecordLink, SortDir, Tab, TableEmpty, Tabs,
-    ToolbarControl,
+    ConfirmPhrase, CreateButton, EmptyState, FilterToolbar, FlexRow, FlexTable, Header, Html,
+    ListColumns, ListSpec, ListState, PageCounts, Pagination, RecordLink, SortDir, Tab, TableEmpty,
+    Tabs, ToolbarControl,
 };
 use brokers::{broker_columns, Draft};
 use serde_json::Value;
@@ -89,6 +89,7 @@ pub(super) struct Index {
     rows: usize,
     draft: Option<Draft>,
     delete: Option<Broker>,
+    phrase_error: String,
     flash: Flash,
 }
 
@@ -133,6 +134,7 @@ impl Index {
             rows: 0,
             draft: None,
             delete: None,
+            phrase_error: String::new(),
             flash: None,
         })
     }
@@ -196,6 +198,13 @@ impl Index {
             && in_operator_tenant(&**client, scope.tenant()).await?;
         let display = self.pages.context(&**client, scope).await?;
         let brokers = telemetry.brokers(&**client, scope).await?;
+        let delete_machines = if let Some(broker) = &self.delete {
+            telemetry
+                .broker_machine_count(&**client, scope, broker.id)
+                .await?
+        } else {
+            0
+        };
         let on_brokers = self.on_brokers() && !brokers.is_empty();
         let mut actions = Html::EMPTY;
         if manages && on_brokers {
@@ -279,18 +288,41 @@ impl Index {
             }
         }
         if let Some(broker) = &self.delete {
-            parts.push(render(
+            let days = if broker.history_days == 1 {
+                "1 day".to_owned()
+            } else {
+                format!("{} days", broker.history_days)
+            };
+            let detail = match delete_machines {
+                0 => format!(
+                    "Deletes saved history kept up to {days} for this broker, and cannot be restored."
+                ),
+                1 => format!(
+                    "Deletes 1 machine and readings kept up to {days}, and cannot be restored."
+                ),
+                n => format!(
+                    "Deletes {n} machines and readings kept up to {days}, and cannot be restored."
+                ),
+            };
+            parts.push(
                 ConfirmDialog {
                     id: "telemetry-broker-delete",
                     consequence: &format!("Delete “{}”?", broker.name),
-                    detail: "Machines and history from this broker are deleted for good.",
+                    detail: &detail,
                     confirm: "Delete",
                     working: "Deleting…",
                     confirm_event: "remove",
                     cancel_event: "cancel_remove",
                 }
-                .destructive(),
-            )?);
+                .typed(
+                    &ConfirmPhrase::new(
+                        "telemetry-broker-delete-phrase",
+                        bilibi_tenancy::deletion_phrase(&broker.name),
+                    )
+                    .error(&self.phrase_error),
+                )
+                .map_err(|_| Error::Internal)?,
+            );
         } else if let Some(draft) = &self.draft {
             parts.push(self.dialog(draft)?);
         }

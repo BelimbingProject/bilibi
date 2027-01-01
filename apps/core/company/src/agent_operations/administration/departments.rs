@@ -459,6 +459,25 @@ impl WriteHandler for DepartmentDelete {
     fn uses_selected_work_company(&self) -> bool {
         true
     }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        _input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if !scope.person_acting() {
+                return Err(bilibi_database::Error::from(
+                    bilibi_tenancy::DeletionRefusal::NotAPerson,
+                )
+                .into());
+            }
+            Ok(())
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -476,6 +495,12 @@ impl WriteHandler for DepartmentDelete {
                     .map_err(write_error)?;
             if current.version != version {
                 return Err(bilibi_agent_api::record_changed(current.version));
+            }
+            if !scope.person_acting() {
+                return Err(bilibi_database::Error::from(
+                    bilibi_tenancy::DeletionRefusal::NotAPerson,
+                )
+                .into());
             }
             if !client.reserve_preview_value("core.company.department", &department_id.to_string())
             {

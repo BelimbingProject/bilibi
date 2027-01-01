@@ -171,10 +171,18 @@ async fn main() -> Result<()> {
     let duplicate = queries.duplicate(db, actor, QueryKey::Id(first.id)).await;
     println!("duplicate: {duplicate:?}");
     if let Ok(duplicate) = duplicate {
+        let actor_delete = actor
+            .clone()
+            .presenting_deletion_phrase(&bilibi_tenancy::deletion_phrase(&duplicate.name));
         println!(
             "delete duplicate: {:?}",
             queries
-                .delete(db, actor, QueryKey::Id(duplicate.id), duplicate.version)
+                .delete(
+                    db,
+                    &actor_delete,
+                    QueryKey::Id(duplicate.id),
+                    duplicate.version
+                )
                 .await
         );
     }
