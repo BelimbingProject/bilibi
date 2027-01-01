@@ -3,7 +3,7 @@ use crate::catalogue::Problem;
 use crate::{catalogue, store::Selection, Origin, Templates};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{ReadClient, Scope};
+use bilibi_tenancy::{OrganisationSearch, ReadClient, Scope};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -137,17 +137,23 @@ impl Templates {
         scope: &Scope,
     ) -> Result<Vec<Value>> {
         self.authorize(client, scope, None, false).await?;
-        let companies = self.companies(client, scope).await?;
-        let mut names = BTreeMap::new();
-        for company in companies.into_iter().filter(|company| !company.archived) {
-            match self.authorize(client, scope, Some(company.id), false).await {
-                Ok(()) => {
-                    names.insert(company.id.get(), company.name);
-                }
-                Err(Error::Forbidden | Error::NotFound) => {}
-                Err(error) => return Err(error),
-            }
-        }
+        let companies = self
+            .parties
+            .selectable_organisations(
+                client,
+                scope,
+                crate::VIEW,
+                OrganisationSearch {
+                    text: "",
+                    among: None,
+                    limit: usize::MAX,
+                },
+            )
+            .await?;
+        let names: BTreeMap<_, _> = companies
+            .into_iter()
+            .map(|company| (company.id.get(), company.name))
+            .collect();
         let ids: Vec<_> = names.keys().copied().collect();
         let rows = client
             .query(
