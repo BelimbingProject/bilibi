@@ -21,6 +21,14 @@
   const THEMES = ['light', 'dark', 'system'];
   const MODE_LABELS = {company: 'Company', local: 'Local', utc: 'UTC'};
   const FOCUSABLE = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  // A pointer or touch press must not leave a focus ring on a control the shell focuses
+  // for it; keyboard activation keeps its ring.
+  const pointerActivation = (event) => Boolean(event?.pointerType) || (event?.detail ?? 0) > 0 || window.matchMedia('(pointer: coarse)').matches;
+  const focusFor = (element, event) => {
+    if (!element) return;
+    if (pointerActivation(event)) element.focus({focusVisible: false});
+    else element.focus();
+  };
 
   const read = (key) => { try { return window.localStorage.getItem(key); } catch { return null; } };
   const write = (key, value) => { try { window.localStorage.setItem(key, value); } catch { /* private mode */ } };
@@ -159,24 +167,24 @@
     panels() { return [...this.root.querySelectorAll('[data-account-panel], [data-timezone-panel], [data-company-panel], [data-notifications-panel], [data-statusbar-panel], [data-pinned-overflow-panel]')]; }
     openPanel() { return this.panels().find((panel) => panel.id === this.openPanelId) || null; }
     trigger(panel) { return this.root.querySelector(`[aria-controls="${panel.id}"]`); }
-    close(panel, restore = false) {
+    close(panel, restore = false, event = null) {
       if (this.openPanelId === panel.id) this.openPanelId = null;
       this.apply();
-      if (restore) this.trigger(panel)?.focus();
+      if (restore) focusFor(this.trigger(panel), event);
     }
-    closeAll(restore = false) {
+    closeAll(restore = false, event = null) {
       const open = this.openPanel();
-      if (open) this.close(open, restore);
+      if (open) this.close(open, restore, event);
     }
-    toggle(button) {
+    toggle(button, event = null) {
       const panel = document.getElementById(button.getAttribute('aria-controls'));
       if (!panel) return;
       const opening = this.openPanelId !== panel.id;
       this.openPanelId = opening ? panel.id : null;
       this.apply();
       // The company switcher's type-to-find box, when it has one, takes
-      // focus before its first row.
-      if (opening) panel.querySelector('[data-company-filter], a[href], button:not([disabled])')?.focus();
+      // focus before its first row. A pointer or touch open moves focus without a ring.
+      if (opening) focusFor(panel.querySelector('[data-company-filter], a[href], button:not([disabled])'), event);
     }
     // The company switcher (templates/company_bar.html): rows whose name
     // contains the typed text stay; the rest hide. Nothing is sent until a
@@ -225,17 +233,17 @@
       if (button && this.root.contains(button)) {
         if (button.matches('[data-account-toggle], [data-timezone-toggle], [data-company-toggle], [data-notifications-toggle], [data-statusbar-toggle], [data-pinned-overflow-toggle]')) {
           if (button.id === 'app-ai-tag' && this.openAiChat()) return;
-          this.toggle(button);
+          this.toggle(button, event);
           return;
         }
         if (button.matches("[data-statusbar-close]")) {
-          this.closeAll(true);
+          this.closeAll(true, event);
           return;
         }
         // Opening a notification closes the bell; the
         // transport still sends the intent from its own listener.
         if (button.matches('[data-notifications-panel] [data-event="visit"]')) {
-          this.closeAll(true);
+          this.closeAll(true, event);
           return;
         }
         if (button.matches('[data-preference-kind]')) {

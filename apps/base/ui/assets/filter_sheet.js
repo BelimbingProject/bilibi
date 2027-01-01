@@ -53,7 +53,12 @@
         }
         if (!button) return
         if (button.id === `${id}-filters-open`) {
-          if (!WIDE.matches && !sheet.open) sheet.showModal()
+          if (!WIDE.matches && !sheet.open) {
+            sheet.showModal()
+            // A pointer or touch tap opens the sheet without leaving a focus ring on Close.
+            const fromPointer = Boolean(event.pointerType) || (event.detail ?? 0) > 0 || window.matchMedia("(pointer: coarse)").matches
+            sheet.querySelector(`#${CSS.escape(id)}-filters-close`)?.focus({focusVisible: !fromPointer})
+          }
         } else if (button.id === `${id}-filters-close` || button.id === `${id}-filters-done`) {
           sheet.close()
         } else if (button.id.startsWith(`${id}-chip-`) && button.id.endsWith("-remove")) {
