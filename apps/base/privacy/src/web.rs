@@ -851,7 +851,7 @@ impl Requests {
 
 fn store_columns() -> Vec<BuiltinColumn> {
     vec![
-        BuiltinColumn::new("store", "Store"),
+        BuiltinColumn::new("store", "Records"),
         BuiltinColumn::new("found", "Linked to the person"),
         BuiltinColumn::new("matched", "Matched by email or phone"),
         BuiltinColumn::new("state", "Progress"),
@@ -961,12 +961,13 @@ fn counted(n: i64, one: &str, many: &str) -> String {
 fn positive(result: Option<&Value>, key: &str) -> Option<i64> {
     result?.get(key).and_then(Value::as_i64).filter(|n| *n > 0)
 }
-fn matches_left(n: i64) -> String {
-    counted(
-        n,
-        "unconfirmed email or phone match left alone",
-        "unconfirmed email or phone matches left alone",
-    )
+fn matches_left(n: i64, erasure: bool) -> String {
+    let records = counted(n, "record", "records");
+    if erasure {
+        format!("{records} matched by email or phone not erased")
+    } else {
+        format!("{records} matched by email or phone not included in the export")
+    }
 }
 /// What an erasure store did, in words: its record kinds are internal names,
 /// so the counts are added up by what happened to the records.
@@ -996,32 +997,37 @@ fn summary(display: &DisplayContext, result: &Option<Value>) -> Option<String> {
     if deleted > 0 {
         parts.push(counted(deleted, "record deleted", "records deleted"));
     }
-    let (mut kept, mut history) = (0, 0);
+    let mut kept = BTreeMap::new();
     for entry in result
         .get("kept")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
     {
-        match entry.get("kind").and_then(Value::as_str) {
-            Some(EVIDENCE_KIND) => history += 1,
-            _ => kept += 1,
-        }
+        let history = entry.get("kind").and_then(Value::as_str) == Some(EVIDENCE_KIND);
+        let reason = match entry.get("reason").and_then(Value::as_str) {
+            Some("legal_hold") => "legal hold",
+            Some("retained_until") => "retention period",
+            Some("legal_minimum") => "legal minimum period",
+            Some("shared") => "shared with another party",
+            Some("evidence") => "required evidence",
+            _ => "reason not recorded",
+        };
+        *kept.entry((history, reason)).or_insert(0) += 1;
     }
-    if kept > 0 {
-        parts.push(counted(kept, "record kept", "records kept"));
-    }
-    if history > 0 {
-        parts.push(format!(
-            "audit history of {} kept",
-            counted(history, "record", "records")
-        ));
+    for ((history, reason), count) in kept {
+        let records = counted(count, "record", "records");
+        parts.push(if history {
+            format!("audit history of {records} kept: {reason}")
+        } else {
+            format!("{records} kept: {reason}")
+        });
     }
     if let Some(files) = positive(Some(result), "files") {
         parts.push(counted(files, "file", "files"));
     }
     if let Some(left) = positive(Some(result), "unconfirmed") {
-        parts.push(matches_left(left));
+        parts.push(matches_left(left, true));
     }
     let deferral = result.get("deferral").filter(|d| !d.is_null());
     if let Some(deferral) = deferral {
@@ -1045,7 +1051,7 @@ fn access_summary(result: &Option<Value>) -> String {
         parts.push(counted(files, "file", "files"));
     }
     if let Some(left) = positive(result.as_ref(), "unconfirmed") {
-        parts.push(matches_left(left));
+        parts.push(matches_left(left, false));
     }
     parts.join(" · ")
 }
@@ -1414,8 +1420,16 @@ impl RequestPage {
             None if contact_restricted.contains(field) => "restricted".to_owned(),
             None => value.to_owned(),
         };
+        let has_unconfirmed = request
+            .stores
+            .iter()
+            .any(|store| positive(store.result.as_ref(), "unconfirmed").is_some());
         let identifiers = if request.identifiers.is_empty() {
-            "None given".to_owned()
+            if request.erased && has_unconfirmed {
+                "Removed after erasure".to_owned()
+            } else {
+                "None given".to_owned()
+            }
         } else {
             request
                 .identifiers
@@ -1528,6 +1542,12 @@ impl RequestPage {
             row.attempts = progress.attempts;
         }
         self.rows = rows.into_values().collect();
+        if open {
+            self.rows.retain(|row| {
+                row.found.is_some_and(|count| count > 0)
+                    || row.matched.is_some_and(|count| count > 0)
+            });
+        }
         if self.rows_changed {
             self.columns.load(&self.rows, |row| row.store.clone());
         }
@@ -1687,16 +1707,44 @@ impl RequestPage {
                 value: Html::text(&reach.person),
             },
         ];
-        items.extend(
-            reach
-                .lines(request.kind)
-                .into_iter()
-                .map(|(id, title, value)| Fact {
-                    title,
-                    id,
-                    value: Html::text(&value),
-                }),
-        );
+        if !erasure
+            && request.status == "completed"
+            && request.erased
+            && request.export_artifact.is_none()
+        {
+            items.push(Fact {
+                title: "Export",
+                id: "privacy-request-export-status",
+                value: Html::text("Not available: the person's data was erased."),
+            });
+        }
+        if request.status == "completed" && has_unconfirmed {
+            let consequence = if erasure {
+                "were not erased"
+            } else {
+                "were not included in the export"
+            };
+            let note = format!(
+                "Records found only by an email or phone given with the request were not confirmed as the person's. They {consequence}. If you need to check these matches, receive a new request with that email or phone and review the matches when verifying identity."
+            );
+            items.push(Fact {
+                title: "Email or phone matches not confirmed",
+                id: "privacy-request-unconfirmed",
+                value: Html::text(&note),
+            });
+        }
+        if request.status != "refused" {
+            items.extend(
+                reach
+                    .lines(request.kind)
+                    .into_iter()
+                    .map(|(id, title, value)| Fact {
+                        title,
+                        id,
+                        value: Html::text(&value),
+                    }),
+            );
+        }
         items.extend([
             Fact {
                 title: "Emails and phones given",
@@ -1735,20 +1783,13 @@ impl RequestPage {
                 ),
             },
         ]);
-        items.push(Fact {
-            title: "Confirmed matches",
-            id: "privacy-request-confirmed",
-            value: Html::text(&if request.confirmed.is_empty() {
-                "None".to_owned()
-            } else {
-                request
-                    .confirmed
-                    .iter()
-                    .map(|c| format!("{} {}", c.kind, c.id))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }),
-        });
+        if !request.confirmed.is_empty() {
+            items.push(Fact {
+                title: "Email or phone matches confirmed at verification",
+                id: "privacy-request-confirmed",
+                value: Html::text(&request.confirmed.len().to_string()),
+            });
+        }
         let facts = render(Facts {
             id: "privacy-request-facts",
             items,
@@ -1768,12 +1809,21 @@ impl RequestPage {
         } else {
             Html::EMPTY
         };
-        body.push(&render(SectionHeading {
-            title: "Stores",
-            id: "privacy-request-stores-heading",
-            actions: find_again,
-            ..SectionHeading::default()
-        })?);
+        let records_title = if open {
+            "Records found"
+        } else if request.status == "completed" {
+            "Results"
+        } else {
+            "Progress"
+        };
+        if request.status != "refused" && !request.approval_awaiting {
+            body.push(&render(SectionHeading {
+                title: records_title,
+                id: "privacy-request-stores-heading",
+                actions: find_again,
+                ..SectionHeading::default()
+            })?);
+        }
         let mut table_rows = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
             let mut flex = FlexRow::new(row.store.clone())
@@ -1803,19 +1853,19 @@ impl RequestPage {
         });
         let mut table = FlexTable::new("privacy-request-stores", columns, table_rows);
         self.columns.apply_to(&mut table);
-        table.caption = "Stores";
+        table.caption = records_title;
         table.framed = false;
         if self.rows.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                "No module on this server keeps personal data.",
-            )));
+            table.empty = Some(TableEmpty::Content(Html::text("No records to show.")));
         }
-        body.push(&render(Card {
-            id: "privacy-request-stores-card",
-            inner_class: "p-0",
-            body: render(table)?,
-            ..Card::default()
-        })?);
+        if request.status != "refused" && !request.approval_awaiting {
+            body.push(&render(Card {
+                id: "privacy-request-stores-card",
+                inner_class: "p-0",
+                body: render(table)?,
+                ..Card::default()
+            })?);
+        }
         let note_form = |event: &'static str,
                          label: &str,
                          hint: &str,
