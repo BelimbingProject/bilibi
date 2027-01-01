@@ -505,12 +505,6 @@ impl Definitions {
             .iter()
             .filter_map(|key| self.entries.get(key))
     }
-    /// Declared `manage_capability` on an exact company-scoped setting, if any.
-    pub fn company_manage_capability(&self, key: &str) -> Option<&'static str> {
-        self.entries
-            .get(key)
-            .and_then(|owned| owned.setting.manage_capability())
-    }
     /// Distinct capabilities that delegate company-scoped settings.
     pub fn delegated_capabilities(&self) -> BTreeSet<&'static str> {
         self.company_delegated()

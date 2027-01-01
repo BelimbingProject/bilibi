@@ -28,7 +28,6 @@ bilibi-ui.workspace = true
 bilibi-grid.workspace = true
 inventory.workspace = true
 jiff.workspace = true
-libc = "0.2.190"
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true

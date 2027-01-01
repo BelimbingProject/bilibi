@@ -390,13 +390,6 @@ impl Desk {
             )
             .await;
         found.push(("record link", seen("record link", resolved, has)?));
-        let popular = knowledge.most_useful(db, scope, 50).await;
-        found.push((
-            "most useful",
-            seen("most useful", popular, |all| {
-                all.iter().any(|one| one.article_id == at.article)
-            })?,
-        ));
 
         // Pages and the panel on a linked record.
         let id = ("id", at.article.to_string());
@@ -1360,13 +1353,6 @@ async fn main() -> Result<(), BoxError> {
         paths.push((
             "help search",
             seen("help search", found, |found| found.total > 0)?,
-        ));
-        let categories = knowledge.portal_categories(db, &customer).await;
-        paths.push((
-            "help categories",
-            seen("help categories", categories, |all| {
-                all.iter().any(|one| one.id == shared)
-            })?,
         ));
         let file = knowledge
             .open_portal_file(db, &customer, help, &help_file)

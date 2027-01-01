@@ -31,8 +31,6 @@ pub struct ResultPage {
     pub params: &'static [(&'static str, PageParam)],
     /// Optional query parameters `(name, source)` appended when resolved.
     pub query: &'static [(&'static str, PageParam)],
-    /// Optional `#fragment` appended to the path.
-    pub fragment: Option<&'static str>,
 }
 
 /// How one route or query parameter is read from a committed write.
@@ -56,7 +54,6 @@ impl ResultPage {
             id: None,
             params: &[],
             query: &[],
-            fragment: None,
         }
     }
 
@@ -67,7 +64,6 @@ impl ResultPage {
             id: Some(PageParam::Result(id_pointer)),
             params: &[],
             query: &[],
-            fragment: None,
         }
     }
 
@@ -78,7 +74,6 @@ impl ResultPage {
             id: Some(PageParam::Input(id_pointer)),
             params: &[],
             query: &[],
-            fragment: None,
         }
     }
 
@@ -93,7 +88,6 @@ impl ResultPage {
             id: Some(PageParam::ResultOrInput(result_pointer, input_pointer)),
             params: &[],
             query: &[],
-            fragment: None,
         }
     }
 
@@ -104,20 +98,6 @@ impl ResultPage {
             id: None,
             params,
             query: &[],
-            fragment: None,
-        }
-    }
-
-    /// Attach optional query parameters `(name, source)`.
-    pub const fn with_query(self, query: &'static [(&'static str, PageParam)]) -> Self {
-        Self { query, ..self }
-    }
-
-    /// Attach a `#fragment` (without the leading `#`).
-    pub const fn with_fragment(self, fragment: &'static str) -> Self {
-        Self {
-            fragment: Some(fragment),
-            ..self
         }
     }
 }
@@ -153,16 +133,6 @@ pub(crate) fn validate(
             return Err(RegistryError::Contribution(format!(
                 "agent operation {key} result page {} does not bind {{{param}}}",
                 page.route
-            )));
-        }
-    }
-    if let Some(fragment) = page.fragment {
-        if fragment.is_empty()
-            || fragment.contains('#')
-            || fragment.chars().any(char::is_whitespace)
-        {
-            return Err(RegistryError::Contribution(format!(
-                "agent operation {key} declares invalid result page fragment {fragment}"
             )));
         }
     }
@@ -498,12 +468,6 @@ fn render_path(page: &ResultPage, input: &Value, output: &Value) -> Option<Strin
         encode_component(key, &mut path);
         path.push('=');
         encode_component(&raw, &mut path);
-    }
-    if let Some(fragment) = page.fragment {
-        if !fragment.is_empty() {
-            path.push('#');
-            path.push_str(fragment);
-        }
     }
     Some(path)
 }

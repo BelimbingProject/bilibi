@@ -15,7 +15,6 @@ use std::{
 pub const MAX_ROWS: usize = 100;
 pub const MAX_HOPS: usize = 128;
 pub const MAX_ESTIMATED_COST: f64 = 100_000.0;
-pub const STATEMENT_TIMEOUT_MS: u64 = 2_000;
 
 #[derive(Debug)]
 pub enum QueryError {

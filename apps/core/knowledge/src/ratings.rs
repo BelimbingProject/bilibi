@@ -1,6 +1,6 @@
 //! Article usefulness votes (`core_knowledge_votes`), daily deduplicated views
 //! (`core_knowledge_views`), and staff usefulness summaries.
-use crate::{readers, store, Knowledge, Revision, PORTAL_VIEW, RATING_RECORD, VIEW};
+use crate::{readers, store, Knowledge, PORTAL_VIEW, RATING_RECORD, VIEW};
 use bilibi_authz::authorize_portal;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::{PortalScope, Scope};
@@ -443,31 +443,6 @@ impl Knowledge {
         })
         .await?;
         tx.commit().await
-    }
-
-    pub async fn most_useful(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        limit: usize,
-    ) -> Result<Vec<Revision>> {
-        let client = db.get().await?;
-        let scope = self.fresh(&**client, scope, VIEW).await?;
-        let cap = i64::try_from(limit.clamp(1, 50)).unwrap_or(10);
-        let closed = readers::closed(&**client, &scope).await?;
-        store::query_revisions(
-            &**client,
-            &format!(
-                "{} WHERE a.tenant_id=$1 AND a.deleted_at IS NULL \
-                 AND r.id=a.published_revision_id AND r.deleted_at IS NULL \
-                 AND r.status='published' AND (r.expires_at IS NULL OR r.expires_at > now()) \
-                 AND (r.category_id = ANY($3)) IS NOT TRUE \
-                 ORDER BY r.useful_count DESC, r.view_count DESC, a.id DESC LIMIT $2",
-                store::SELECT_REVISION
-            ),
-            &[&scope.tenant(), &cap, &closed],
-        )
-        .await
     }
 
     pub async fn usefulness(&self, db: &mut Db, scope: &Scope) -> Result<UsefulnessSummary> {
