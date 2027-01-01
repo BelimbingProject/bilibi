@@ -397,8 +397,14 @@ async fn main() -> Result<()> {
         summary
             == [
                 ("Person", "Nora Tan"),
-                ("Also erases the linked account", "Nora Tan (account #3)"),
-                ("Also erases merged contacts", "N. Tan, Nora Tan (Penang)"),
+                (
+                    "Linked account included in erasure",
+                    "Nora Tan (account #3)",
+                ),
+                (
+                    "Merged contacts included in erasure",
+                    "N. Tan, Nora Tan (Penang)",
+                ),
             ]
             .map(|(label, value)| (label.to_owned(), value.to_owned())),
         &format!("the approver sees the account and the merged contacts: {summary:?}"),

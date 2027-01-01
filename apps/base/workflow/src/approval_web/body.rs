@@ -330,6 +330,7 @@ impl State {
                         }
                     }
                     if history.can_recall {
+                        actions.push(Html::text("Waiting for approval. Recall ends this request; a corrected request needs fresh approval."));
                         actions.push(button("Recall", "recall", "", " ")?);
                     }
                     if let Some(warning) = self
