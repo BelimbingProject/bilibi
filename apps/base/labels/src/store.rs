@@ -1,7 +1,7 @@
 //! The label overrides and the facade that reads and writes them. Every
 //! statement binds its values and carries the tenant predicate; every write
 //! goes through the caller's mutation transaction and is audited.
-use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_database::{page_load::answers, Change, Error, MutationTransaction, Result};
 use bilibi_menu::Menu;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -107,21 +107,35 @@ impl FieldLabels {
     }
 }
 
+/// A tenant's field-label overrides, kept for one page load; a write forgets it.
+#[derive(Eq, Hash, PartialEq)]
+struct FieldLabelsOf {
+    tenant: i64,
+}
+/// A tenant's label overrides, kept for one page load; a write forgets it.
+#[derive(Eq, Hash, PartialEq)]
+struct LabelsOf {
+    tenant: i64,
+}
+
 /// The tenant's field-label overrides in one read. Reads need no capability: a
 /// label is shown to everyone who sees the field. Never cache across requests
-/// or tenants.
+/// or tenants; within one page load it is read once and shared until a write.
 pub async fn field_labels(client: &impl GenericClient, scope: &Scope) -> Result<FieldLabels> {
-    let rows = client
-        .query(
-            "SELECT subject, label FROM base_labels WHERE tenant_id=$1 AND kind='field' LIMIT 5000",
-            &[&scope.tenant()],
-        )
-        .await?;
-    Ok(FieldLabels(
-        rows.iter()
-            .map(|row| (row.get::<_, String>(0), row.get::<_, String>(1)))
-            .collect(),
-    ))
+    answers::remember(FieldLabelsOf { tenant: scope.tenant() }, async {
+        let rows = client
+            .query(
+                "SELECT subject, label FROM base_labels WHERE tenant_id=$1 AND kind='field' LIMIT 5000",
+                &[&scope.tenant()],
+            )
+            .await?;
+        Ok(FieldLabels(
+            rows.iter()
+                .map(|row| (row.get::<_, String>(0), row.get::<_, String>(1)))
+                .collect(),
+        ))
+    })
+    .await
 }
 
 /// Contributed by the owner of record types (Grid): the record types and
@@ -193,26 +207,29 @@ impl Labels {
         client: &dyn bilibi_tenancy::ReadClient,
         scope: &Scope,
     ) -> Result<BTreeMap<(Kind, String), Stored>> {
-        let rows = client
-            .query(
-                "SELECT kind, subject, label, version, id FROM base_labels WHERE tenant_id=$1 LIMIT 5000",
-                &[&scope.tenant()],
-            )
-            .await?;
-        Ok(rows
-            .iter()
-            .filter_map(|row| {
-                let kind = Kind::from_key(row.get(0))?;
-                Some((
-                    (kind, row.get::<_, String>(1)),
-                    Stored {
-                        id: row.get(4),
-                        label: row.get(2),
-                        version: row.get(3),
-                    },
-                ))
-            })
-            .collect())
+        answers::remember(LabelsOf { tenant: scope.tenant() }, async {
+            let rows = client
+                .query(
+                    "SELECT kind, subject, label, version, id FROM base_labels WHERE tenant_id=$1 LIMIT 5000",
+                    &[&scope.tenant()],
+                )
+                .await?;
+            Ok(rows
+                .iter()
+                .filter_map(|row| {
+                    let kind = Kind::from_key(row.get(0))?;
+                    Some((
+                        (kind, row.get::<_, String>(1)),
+                        Stored {
+                            id: row.get(4),
+                            label: row.get(2),
+                            version: row.get(3),
+                        },
+                    ))
+                })
+                .collect())
+        })
+        .await
     }
 
     /// Every word a tenant may rename, menu items first, by their trail.

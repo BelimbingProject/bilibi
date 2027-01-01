@@ -369,7 +369,7 @@ cargo run -p bilibi-web -- platform-provision --company-name "Example Operations
 
 `provision_tenant` atomically creates a tenant and its primary company. `provision_tenant_in` uses the caller's transaction, which the caller must roll back on a refusal. `provision_platform_operator` resolves or creates the explicitly marked operator tenant and its primary company. A fresh provision records one retained `company.*.provisioned` audit action by the `provision` system principal. PostgreSQL assigns the IDs.
 
-Use `lock_primary_company` when a write must use an active tenant's primary company through commit. Call it before taking any company row locks in the transaction so it follows the same lock order as a primary company transfer.
+Use `lock_primary_company` when a write must use an active tenant's primary company through commit. Call it before taking any company row locks in the transaction so it follows the same lock order as a primary company transfer. Within one page load `primary_company` is read once per tenant and shared until a write or the load ends ([One page load asks once](../../base/authz/README.md#one-page-load-asks-once)).
 
 ## Platform-operator setup and dashboard panels (K17)
 

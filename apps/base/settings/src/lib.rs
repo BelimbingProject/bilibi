@@ -15,7 +15,7 @@ pub use definition::{
 pub use encryption::Encryption;
 pub use global::saved;
 
-use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_database::{page_load::answers, Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Catalog, Module, Service};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{Authorization, PartyProofs, ProofClient, ReadClient, Scope};
@@ -68,6 +68,15 @@ fn owned_identity(owner: &str, tenant: i64, record: i64) -> Vec<u8> {
     json!(["bilibi-owned-secret-v1", owner, tenant, record])
         .to_string()
         .into_bytes()
+}
+
+/// A non-secret company-scope key's values, kept for one page load; a write
+/// forgets it.
+#[derive(Eq, Hash, PartialEq)]
+struct CompanyValues {
+    tenant: i64,
+    key: String,
+    ids: Option<Vec<i64>>,
 }
 
 /// Do not Debug/log the result: it may contain an explicitly requested secret.
@@ -432,16 +441,24 @@ impl Settings {
         if ids == Some(&[]) {
             return Ok(Vec::new());
         }
-        let rows = client.query("SELECT scope_id,value,is_encrypted FROM base_settings WHERE key=$1 AND tenant_id=$2 AND scope_type='company' AND ($3::bigint[] IS NULL OR scope_id=ANY($3)) ORDER BY scope_id", &[&key, &actor.tenant(), &ids]).await?;
-        rows.iter()
-            .map(|row| {
-                let value: Value = row.get(1);
-                if row.get::<_, bool>(2) || definition.validate(&value).is_err() {
-                    return Err(Error::Invalid);
-                }
-                Ok((row.get(0), value))
-            })
-            .collect()
+        let question = CompanyValues {
+            tenant: actor.tenant(),
+            key: key.to_owned(),
+            ids: ids.map(<[i64]>::to_vec),
+        };
+        answers::remember(question, async {
+            let rows = client.query("SELECT scope_id,value,is_encrypted FROM base_settings WHERE key=$1 AND tenant_id=$2 AND scope_type='company' AND ($3::bigint[] IS NULL OR scope_id=ANY($3)) ORDER BY scope_id", &[&key, &actor.tenant(), &ids]).await?;
+            rows.iter()
+                .map(|row| {
+                    let value: Value = row.get(1);
+                    if row.get::<_, bool>(2) || definition.validate(&value).is_err() {
+                        return Err(Error::Invalid);
+                    }
+                    Ok((row.get(0), value))
+                })
+                .collect()
+        })
+        .await
     }
     /// The messages of the rules over related settings that `key` is part of.
     pub fn constraint_messages(&self, key: &str) -> Vec<&'static str> {
