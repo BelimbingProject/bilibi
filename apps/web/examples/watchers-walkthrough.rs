@@ -11,9 +11,9 @@
 //! rm -r apps/domains/watcher_cases && python3 scripts/discover-modules.py && git checkout -- Cargo.lock
 //! ```
 //!
-//! Unmounted, the engine boots with no trigger or action, and its contracts
-//! answer an empty vocabulary and refuse a draft on an unknown trigger. With
-//! the reference owner (`fixtures/containers/watcher_cases`, a case with a
+//! With the reference owner unmounted, its trigger and action are not offered
+//! (other mounted owners may offer their own) and a draft on it is refused.
+//! With the reference owner (`fixtures/containers/watcher_cases`, a case with a
 //! priority, an amount, a margin and a queue) mounted, two tenants get the
 //! same watcher over the same facts with different destinations, and each
 //! affects only its own case. Then: a restart between the commit and the
@@ -983,7 +983,17 @@ async fn linked_custom_field_proof(db: &mut Db, proof: &Proof) -> Result<()> {
 
 fn main() -> Result<()> {
     bilibi_base::watchers::enter_worker();
-    walkthrough()
+    // An unoptimised build keeps deep async state machines on the thread stack.
+    // A composed proof with mounted Domains adds layers to the approval path, so
+    // run it on a thread with more than the OS default while the app keeps its
+    // own 8 MiB worker stack (apps/web/src/main.rs).
+    std::thread::Builder::new()
+        .name("watchers-walkthrough".into())
+        .stack_size(32 * 1024 * 1024)
+        .spawn(walkthrough)
+        .map_err(|_| Error::Internal)?
+        .join()
+        .map_err(|_| Error::Internal)?
 }
 
 #[tokio::main]
@@ -1025,6 +1035,12 @@ async fn walkthrough() -> Result<()> {
     services.provide(
         "bootstrap.background",
         std::sync::Arc::new(pool.background()),
+    )?;
+    // The host provides this; mounted Domains (Finance's ledger) read it while
+    // their service factories are constructed.
+    services.provide(
+        bilibi_database::NOTIFICATIONS,
+        std::sync::Arc::new(pool.notifications()),
     )?;
     services.provide("bootstrap.composition", Arc::new(customer_release))?;
     services.install(&modules)?;
@@ -1168,8 +1184,10 @@ async fn walkthrough() -> Result<()> {
     );
     if !mounted {
         check(
-            vocabulary["triggers"].as_array().is_some_and(Vec::is_empty),
-            "with no owner mounted the engine offers no trigger",
+            !vocabulary["triggers"]
+                .as_array()
+                .is_some_and(|triggers| triggers.iter().any(|t| t["trigger"] == OPENED)),
+            "with the reference owner not mounted the engine does not offer its trigger",
         );
         let refused = proof
             .write(
