@@ -56,8 +56,13 @@
           if (!WIDE.matches && !sheet.open) {
             sheet.showModal()
             // A pointer or touch tap opens the sheet without leaving a focus ring on Close.
+            // showModal() already focused Close, so blur it before setting the ring state.
             const fromPointer = Boolean(event.pointerType) || (event.detail ?? 0) > 0 || window.matchMedia("(pointer: coarse)").matches
-            sheet.querySelector(`#${CSS.escape(id)}-filters-close`)?.focus({focusVisible: !fromPointer})
+            const close = sheet.querySelector(`#${CSS.escape(id)}-filters-close`)
+            if (close) {
+              close.blur()
+              close.focus({focusVisible: !fromPointer})
+            }
           }
         } else if (button.id === `${id}-filters-close` || button.id === `${id}-filters-done`) {
           sheet.close()
