@@ -500,9 +500,10 @@ impl<'a> FlexTable<'a> {
     }
 
     /// What a row's phone card holds, as the words its stylesheet matches:
-    /// `card` and, when a shown cell links to the row's own record, `opens`
-    /// (so a related-record pill beside it taps only as itself). `None` for a
-    /// table that stays a table on a phone.
+    /// `card`, `opens` when a shown cell links to the row's own record (so a
+    /// related-record pill beside it taps only as itself), and `inline-actions`
+    /// when compact icon actions share the name line. `None` for a table that
+    /// stays a table on a phone.
     pub fn phone_row(&self, row: &FlexRow, columns: &[PhoneColumn]) -> Option<&'static str> {
         if self.phone_table || columns.is_empty() {
             return None;
@@ -514,7 +515,13 @@ impl<'a> FlexTable<'a> {
                     .get(&column.id)
                     .is_some_and(|slot| opens_own_record(slot.as_str()))
         });
-        Some(if opens { "card opens" } else { "card" })
+        let inline_actions = matches!(row.phone_actions(), RowActions::Inline);
+        Some(match (opens, inline_actions) {
+            (true, true) => "card opens inline-actions",
+            (true, false) => "card opens",
+            (false, true) => "card inline-actions",
+            (false, false) => "card",
+        })
     }
 
     /// What a cell's own markup asks of the phone layout: `link` when a phone

@@ -6,6 +6,8 @@
    * required mark on the last word; inset labels add Tailwind's `truncate`
    * utility, which wins in `@layer utilities`. */
   .ui-form-label { display: block; white-space: normal; overflow-wrap: break-word; }
+  /* A long search placeholder ends with an ellipsis instead of a cut word. */
+  .ui-field[type="search"] { text-overflow: ellipsis; }
   .ui-form-label > span[aria-hidden="true"]::before,
   .ui-multi-heading :is(label, span) > span[aria-hidden="true"]::before {
     content: "\2060";

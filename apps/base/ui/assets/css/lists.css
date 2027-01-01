@@ -26,8 +26,7 @@
   white-space: nowrap;
 }
 
-/* A file name or URL used as a value must fit its column, even in a card. */
-.flex-table [data-viewport] td[data-phone-role="field"] > a[href]:not(.ui-button),
+/* A file name or URL used as a fact value must fit its column. */
 [data-fact] > dd > a[href]:not(.ui-button) {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -58,8 +57,9 @@
 
   /* A wrapping row, not a two-column grid. The auto column of that grid grew
    * with a nowrap status and the name column (minmax(0, 1fr)) shrank to
-   * nothing. The name keeps twelve rem and wraps; a status that does not fit
-   * beside it moves to the next line. */
+   * nothing. The name keeps twelve rem (ten rem when compact inline actions
+   * share the line) and wraps; a status that does not fit beside it moves to
+   * the next line. */
   .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="card"] {
     position: relative;
     display: flex;
@@ -69,6 +69,18 @@
     row-gap: 0.125rem;
     min-height: 2.75rem;
     padding: 0.5rem 0.75rem;
+  }
+
+  /* Reserve the fixed slot of compact inline actions so they stay on the name
+   * line and every card keeps the same rhythm. */
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="inline-actions"] {
+    padding-right: calc(0.75rem + 2.5rem + 0.5rem);
+  }
+
+  /* A file name or URL used as a card value wraps inside its own field. */
+  .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="field"] > a[href]:not(.ui-button) {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr:not([data-phone-row]) {
@@ -94,6 +106,11 @@
     overflow-wrap: anywhere;
     font-weight: 500;
     color: var(--color-ink-strong);
+  }
+
+  .flex-table:not([data-phone-table]) [data-viewport] tr[data-phone-row~="inline-actions"] td[data-phone-role="name"] {
+    flex-basis: 10rem;
+    min-width: min(100%, 10rem);
   }
 
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="status"] {
@@ -232,11 +249,15 @@
    * buttons) sit on the name line, after the status, instead of an empty
    * bottom row. */
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"][data-phone-actions="inline"] {
+    position: absolute;
+    top: 50%;
+    right: 0.75rem;
     order: 2;
-    flex: 0 0 auto;
-    margin-inline-start: auto;
-    align-self: center;
-    padding-top: 0;
+    flex: none;
+    margin: 0;
+    padding: 0;
+    transform: translateY(-50%);
+    z-index: 1;
   }
 
   .flex-table:not([data-phone-table]) [data-viewport] td[data-phone-role="actions"][data-phone-actions="none"] {
