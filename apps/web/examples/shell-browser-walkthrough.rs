@@ -966,7 +966,8 @@ async fn check_phone_menu_nesting_and_pins(browser: &mut Browser, run: &mut Run)
         .await;
     run.expect(
         "toggling Pin pages reveals pin buttons on unpinned rows",
-        revealed["pressed"] == json!("true") && revealed["unpinnedVisible"].as_u64().unwrap_or(0) > 0,
+        revealed["pressed"] == json!("true")
+            && revealed["unpinnedVisible"].as_u64().unwrap_or(0) > 0,
         &revealed,
     );
     browser

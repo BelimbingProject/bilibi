@@ -187,7 +187,7 @@
   }
 }
 
-/* Below `lg`, and on touch / non-hover devices:
+/* Below `lg`, and on coarse pointers:
  * - Align containers, routable groups (such as Companies) and leaf pages to
  *   the same left edge at each depth, with a subtle vertical guide on nested
  *   levels and every expand/collapse chevron in one trailing column, so a

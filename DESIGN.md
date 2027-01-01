@@ -126,7 +126,7 @@ Shared UI sizes follow the sidebar's 12 px text and tight row rhythm; pages do n
 | Buttons | 24 px with 8 px side padding, one size everywhere (`ui-button`); a caller's padding, height and text-size classes are discarded (`button_class`) |
 | Header actions | The page header's actions slot is one row: buttons of every variant centred on one line, 8 px apart, wrapping with the same gap at phone width and where they would take more than two thirds of the header. Badges beside the title wrap under it. Callers pass bare buttons, never a wrapper, margin or alignment class |
 | Touch targets | Utility `IconButton`, tabs, pagination and choice labels on coarse pointers: 40 px minimum, with the exceptions under [Lists](#lists) and [Record pages](#record-pages). `Button` keeps 24 px on phones and touch screens |
-| Menu rows | Sidebar: 16 px on a fine pointer (12 / 14 px type, no vertical padding) and 40 px on a coarse pointer. Account, pinned and dropdown rows: 24 px on a fine pointer (4 px above and below a line) and 40 px on a coarse pointer |
+| Menu rows | Sidebar: 16 px on a fine pointer from `lg` up (12 / 14 px type, no vertical padding), 24 px on a fine pointer below `lg`, and 40 px on a coarse pointer. Account, pinned and dropdown rows: 24 px on a fine pointer (4 px above and below a line) and 40 px on a coarse pointer |
 | Card | 12 px body padding; header 8 px vertically and 12 px horizontally; table frames stay at zero |
 | Feedback | 8 px vertically and 12 px horizontally; panel notices use 6 px vertically |
 | Spacing | 4 px steps, owned by the shared layout. See [Spacing](#spacing) |
@@ -499,7 +499,7 @@ Shared shell and controls meet WCAG 2.2 AA, except target size (SC 2.5.8, 24px) 
 - A section name and the current choice use `brand-ink`. The caret and the inset bar stay the lime marker.
 - Focus is a 2px `focus` outline, 2px outside the control, at least 3:1 on white, the sidebar and a sunken row. A field's focus border stays `brand-strong`.
 - The shell and the portal open with "Skip to content", which moves focus to the main panel.
-- A sidebar row is 16px on a fine pointer and 40px on a coarse pointer. The account control and a status-bar tag are at least 24px on a fine pointer and 40px on a coarse pointer. A sidebar pin or tile button stays one line tall on a fine pointer, so the row stays 16px, and 40px on a coarse pointer. Below `lg` there is no tile button. The row's type stays 12px.
+- A sidebar row is 16px on a fine pointer from `lg` up, 24px on a fine pointer below `lg`, and 40px on a coarse pointer. The account control and a status-bar tag are at least 24px on a fine pointer and 40px on a coarse pointer. A sidebar pin or tile button stays one line tall on a fine pointer, so the row stays 16px from `lg` up, and 40px on a coarse pointer. Below `lg` there is no tile button. The row's type stays 12px.
 - Dialogs trap focus and return it when they close.
 - Loading, empty, error, disabled and permission-denied states are part of the design.
 - `prefers-reduced-motion: reduce` collapses CSS motion at the platform level. Components add no motion variants.
