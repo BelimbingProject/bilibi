@@ -4,11 +4,11 @@
 {%- when Cell::Occurred(time) -%}
 <span class="whitespace-nowrap tabular-nums text-xs text-ink-muted">{{ time|safe }}</span>
 {%- when Cell::Actor(actor) -%}
-<div class="min-w-0"><div class="sm:whitespace-nowrap text-sm font-medium text-ink">{{ actor.label }}</div><div class="{% if actor.sub_mono %}font-mono {% endif %}text-xs text-ink-muted">{{ actor.sub }}</div>{% if let Some(level) = actor.permission %}<div class="mt-1">{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning, class="whitespace-nowrap") %}AI Connect · {{ level }}{% endcall %}</div>{% else if actor.ai %}<div class="mt-1">{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning, class="whitespace-nowrap") %}AI Connect{% endcall %}</div>{% endif %}</div>
+<div class="min-w-0"><div class="sm:whitespace-nowrap text-sm font-medium text-ink">{{ actor.label }}</div><div class="{% if actor.sub_mono %}font-mono {% endif %}text-xs text-ink-muted sm:whitespace-nowrap">{{ actor.sub }}</div>{% if let Some(level) = actor.permission %}<div class="mt-1">{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning, class="whitespace-nowrap") %}AI Connect · {{ level }}{% endcall %}</div>{% else if actor.ai %}<div class="mt-1">{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning, class="whitespace-nowrap") %}AI Connect{% endcall %}</div>{% endif %}</div>
 {%- when Cell::Event { summary, href, source, diagnostic, event } -%}
 <div class="flex flex-wrap items-center gap-1.5">{% if let Some(href) = href %}<a href="{{ href }}" class="text-sm font-medium text-link underline">{{ summary }}</a>{% else %}<span class="text-sm font-medium text-ink">{{ summary }}</span>{% endif %}{% call ui::badge() %}{{ source }}{% endcall %}{% if diagnostic %}{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning) %}Diagnostic{% endcall %}{% endif %}</div><div class="mt-0.5 font-mono text-xs text-ink-muted">{{ event }}</div>
 {%- when Cell::Context(context) -%}
-<div class="max-w-xs truncate text-xs text-ink-muted" title="{{ context }}">{{ context }}</div>
+<div class="max-w-xs truncate whitespace-nowrap text-xs text-ink-muted" title="{{ context }}">{{ context }}</div>
 {%- when Cell::Result { kind, label } -%}
 {% call ui::badge(kind=kind) %}{{ label }}{% endcall %}
 {%- when Cell::Trace(trace) -%}
