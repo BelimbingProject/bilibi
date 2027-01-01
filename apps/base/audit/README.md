@@ -218,7 +218,7 @@ the checks and which fields are withheld.
 | Ledger | One append-only `base_audit_action_erasures` row per batch: sweep, cutoff, first and last ID, rows erased and kept, actor |
 
 - Whole-row removal follows the partition policy below; clearing personal values and removing evidence are separate operations.
-- `retention-walkthrough` (`base/privacy`) runs it through the scheduled sweep.
+- `privacy-retention-walkthrough` (`base/privacy`) runs it through the scheduled sweep.
 
 ## Partition retention
 
