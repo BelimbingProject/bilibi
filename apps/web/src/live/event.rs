@@ -91,8 +91,9 @@ pub(super) enum Event {
     Visibility { hidden: bool },
 }
 impl Event {
-    /// Whether it only opens or moves a page: one page load. An action, and
-    /// the redraw that answers it, asks every access question again.
+    /// Whether it only opens or moves a page: one page load. An action asks
+    /// every access question again, and what is drawn around it is a load of
+    /// its own (`page_load::redraw`).
     pub(super) fn opens_page(&self) -> bool {
         matches!(
             self,

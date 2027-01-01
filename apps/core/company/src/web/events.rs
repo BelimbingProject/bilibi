@@ -620,7 +620,8 @@ impl LiveState<Scope, Error> for CompanyPage {
                     }
                 }
             }
-            self.draw(request.db, request.scope).await
+            // After the event, so nothing asked before its write answers here.
+            bilibi_database::page_load::redraw(self.draw(request.db, request.scope)).await
         })
     }
     fn panels(&self) -> Vec<PanelSpec> {
