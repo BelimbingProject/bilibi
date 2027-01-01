@@ -162,6 +162,13 @@
   height: 1rem;
 }
 
+.app-nav-menu .app-nav-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
 /* The pin and tile buttons sit in every sidebar row. Their 24px box set the
  * row to 24px even while the link stayed 14px, which is the loose menu the
  * owner saw; keep the box one line tall, and the full tap target on a coarse
