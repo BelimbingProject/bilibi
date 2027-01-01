@@ -747,11 +747,15 @@ fn approvable(scope: &Scope, request: &RequestView) -> Result<()> {
         RequestKind::Erasure => crate::approval::applying(scope.tenant(), request.id),
         _ => scope.principal().is_none() && scope.channel() != Channel::Job,
     };
-    if allowed {
-        Ok(())
-    } else {
-        Err(Error::Forbidden)
+    if !allowed {
+        return Err(Error::Forbidden);
     }
+    if request.kind != RequestKind::Erasure && request.erased {
+        return Err(Error::Refused(
+            "The request details were erased. Refuse the request.".into(),
+        ));
+    }
+    Ok(())
 }
 /// `running → failed`: only the monitor principal, never a person, whatever
 /// grants an administrator gives (the owner rechecks this in `persist`).
@@ -1128,8 +1132,8 @@ impl Privacy {
     ) -> Result<RequestView> {
         let subject = load(tx.sql(), scope.tenant(), id, false).await?;
         // Before any write and before any store runs.
-        approvable(scope, &subject)?;
         eligible(self, tx.sql(), scope, subject.company).await?;
+        approvable(scope, &subject)?;
         self.run_in(tx, scope, id, expected_version).await
     }
     /// The erasure's approval case applying its final approval: Workflow has
@@ -1157,6 +1161,8 @@ impl Privacy {
         expected_version: i64,
     ) -> Result<RequestView> {
         let subject = load(tx.sql(), scope.tenant(), id, true).await?;
+        // Erasure may have cleared this request since the earlier read.
+        approvable(scope, &subject)?;
         save_people(tx, scope.tenant(), &subject).await?;
         let approve = Move {
             expected_version: Some(expected_version),
