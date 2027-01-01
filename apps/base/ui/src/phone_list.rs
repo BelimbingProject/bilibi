@@ -133,42 +133,6 @@ fn cell_has_actions(column: &FlexColumn, slot: &Html) -> bool {
     has_action_control(html) || (is_actions_name(column) && has_action_link(html))
 }
 
-fn card_text_blank(value: &str) -> bool {
-    let spaced = value.replace('\u{00a0}', " ");
-    let trimmed = spaced.trim();
-    trimmed.is_empty() || matches!(trimmed, "—" | "–" | "-" | "−")
-}
-
-fn visible_card_text(html: &str) -> String {
-    let mut text = String::new();
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => text.push(ch),
-            _ => {}
-        }
-    }
-    text
-}
-
-/// A slot that only shows a dash or nothing. Controls stay on the card.
-fn card_slot_blank(html: &str) -> bool {
-    let lower = html.to_ascii_lowercase();
-    if lower.contains("<button")
-        || lower.contains("<input")
-        || lower.contains("<select")
-        || lower.contains("<textarea")
-        || lower.contains("<a ")
-        || lower.contains("<a>")
-        || lower.contains("data-hook=")
-    {
-        return false;
-    }
-    card_text_blank(&visible_card_text(html))
-}
-
 fn has_visible_text(html: &str) -> bool {
     let mut in_tag = false;
     for byte in html.bytes() {
@@ -535,27 +499,13 @@ impl<'a> FlexTable<'a> {
         }
     }
 
-    /// What a row's phone card holds, as the words its grid is styled by:
-    /// `card`, then `select`, `status`, `inline` (icon actions on the name's
-    /// line) and `opens` (a shown cell links to the row's own record, so a
-    /// related-record pill beside it taps only as itself). `None` for a table
-    /// that stays a table on a phone.
-    pub fn phone_row(&self, row: &FlexRow, columns: &[PhoneColumn]) -> Option<String> {
+    /// What a row's phone card holds, as the words its stylesheet matches:
+    /// `card` and, when a shown cell links to the row's own record, `opens`
+    /// (so a related-record pill beside it taps only as itself). `None` for a
+    /// table that stays a table on a phone.
+    pub fn phone_row(&self, row: &FlexRow, columns: &[PhoneColumn]) -> Option<&'static str> {
         if self.phone_table || columns.is_empty() {
             return None;
-        }
-        let mut parts = String::from("card");
-        if self.selection.is_some() {
-            parts.push_str(" select");
-        }
-        if columns
-            .iter()
-            .any(|column| column.role == Some(PhoneRole::Status))
-        {
-            parts.push_str(" status");
-        }
-        if self.actions && row.phone_actions() == RowActions::Inline {
-            parts.push_str(" inline");
         }
         let opens = self.columns.iter().zip(columns).any(|(column, at)| {
             matches!(at.role, Some(role) if !role.is_actions())
@@ -564,23 +514,7 @@ impl<'a> FlexTable<'a> {
                     .get(&column.id)
                     .is_some_and(|slot| opens_own_record(slot.as_str()))
         });
-        if opens {
-            parts.push_str(" opens");
-        }
-        Some(parts)
-    }
-
-    /// Whether a phone-card field has nothing to read, so the card omits that
-    /// line. An empty value renders as a dash in the table; on a card that
-    /// dash is a blank row and the gap under the name changes from card to
-    /// card. A field that holds a control stays, even when the value is empty.
-    pub fn phone_field_blank(&self, column: &FlexColumn, row: &FlexRow) -> bool {
-        if let Some(slot) = row.slots.get(&column.id) {
-            return card_slot_blank(slot.as_str());
-        }
-        row.cells
-            .get(&column.id)
-            .is_none_or(|cell| card_text_blank(&cell.text))
+        Some(if opens { "card opens" } else { "card" })
     }
 
     /// What a cell's own markup asks of the phone layout: `link` when a phone
