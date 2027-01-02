@@ -12,23 +12,27 @@
 {%- import "flex_table.html" as flex -%}
 <div id="app-notifications" data-target="app-notifications" class="sm:relative">
 <button type="button" id="app-notifications-bell" data-event="refresh_todos" data-notifications-toggle class="ui-touch-target relative inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-action transition hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong cursor-pointer" aria-haspopup="true" aria-expanded="false" aria-controls="app-notifications-dropdown" aria-label="{{ aria_label }}" title="To do and notifications">{% call ui::icon(name="notify", class="size-4") %}{% endcall %}{% if show_badge %}<span id="app-notifications-badge" class="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 inline-flex items-center justify-center rounded-full bg-brand-strong text-white text-[9px] font-semibold leading-none tabular-nums">{{ badge }}</span>{% endif %}</button>
-<div id="app-notifications-dropdown" data-notifications-panel hidden class="absolute inset-x-2 top-full z-50 overflow-hidden border border-line bg-surface shadow-lg sm:inset-x-auto sm:right-0 sm:mt-1 sm:w-80">
-{% call tab_ui::tabs(id=tabs.id, items=tabs.tabs, label="To do and notifications") %}{% endcall %}
+<div id="app-notifications-dropdown" data-notifications-panel hidden class="absolute inset-x-2 top-full z-50 flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden border border-line bg-surface shadow-lg sm:inset-x-auto sm:right-0 sm:mt-1 sm:w-80">
+{% call tab_ui::tabs(id=tabs.id, items=tabs.tabs, label="To do and notifications", class="shrink-0") %}{% endcall %}
 {% if todo_tab %}
-<ul class="max-h-80 overflow-y-auto divide-y divide-line" aria-label="To do">
+<div data-hook="ScrollMore" class="relative flex min-h-0 flex-auto flex-col">
+<ul data-scroll-more class="min-h-0 flex-auto overflow-y-auto divide-y divide-line" aria-label="To do">
 {% for list in todos %}
 <li class="px-3 py-2 text-xs font-semibold text-ink-muted">{{ list.heading }}</li>
-{% for item in list.rows %}<li><a href="{{ item.url }}" class="ui-touch-target flex items-center gap-2 px-3 py-2 text-sm text-link hover:bg-surface-sunken"><span class="min-w-0 flex-1 wrap-anywhere">{{ item.title }}{% if let Some(at) = item.due %}<span class="block text-xs text-ink-subtle">{% call flex::instant(id="", i=at) %}{% endcall %}</span>{% endif %}</span>{% if item.overdue %}{% call ui::badge(kind=bilibi_ui::BadgeKind::Danger, dot=false) %}Overdue{% endcall %}{% endif %}</a></li>{% endfor %}
-{% if let Some(url) = list.see_all %}<li><a href="{{ url }}" class="ui-touch-target block px-3 py-2 text-sm text-link">{{ list.see_all_label }}</a></li>{% endif %}
+{% for item in list.rows %}<li><a href="{{ item.url }}" class="ui-touch-target flex items-center gap-2 px-3 py-2 text-sm text-link hover:bg-surface-sunken"><span class="min-w-0 flex-1 wrap-anywhere">{% for part in item.title %}{% if part.whole %}<span class="whitespace-nowrap [overflow-wrap:normal]">{{ part.text }}</span>{% else %}{{ part.text }}{% endif %}{% endfor %}{% if let Some(at) = item.due %}<span class="block text-xs text-ink-subtle">{% call flex::instant(id="", i=at) %}{% endcall %}</span>{% endif %}</span>{% if item.overdue %}{% call ui::badge(kind=bilibi_ui::BadgeKind::Danger, dot=false) %}Overdue{% endcall %}{% endif %}</a></li>{% endfor %}
+{% if let Some(url) = list.see_all %}<li><a href="{{ url }}" class="ui-touch-target flex items-center justify-between gap-2 px-3 py-2 text-sm font-medium text-link underline underline-offset-2 hover:text-ink">{{ list.see_all_label }}</a></li>{% endif %}
 {% endfor %}
 {% for label in skipped %}<li class="ui-inset px-3 text-xs text-ink-muted">Couldn’t load {{ label }}. {% call ui::button(event="refresh_todos") %}Try again{% endcall %}</li>{% endfor %}
 {% if !loaded %}<li class="ui-inset px-3 text-center text-xs text-ink-subtle">Loading…</li>{% else if todos.is_empty() && skipped.is_empty() %}<li class="ui-inset px-3 text-center text-xs text-ink-subtle">Nothing to do right now.</li>{% endif %}
 </ul>
+<div data-scroll-more-hint hidden aria-hidden="true" class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-gradient-to-t from-surface via-surface/90 to-transparent pb-1 pt-2 text-xs font-medium text-ink-muted">{% call ui::icon(name="chevron-down", class="size-3.5") %}{% endcall %}Scroll for more</div>
+</div>
 {% else %}
+<div data-hook="ScrollMore" class="relative flex min-h-0 flex-auto flex-col">
 {% if unread > 0 %}<div class="flex items-center justify-end border-b border-line px-3 py-2 bg-surface-muted/50">
 <button id="bell-mark-all-read" type="button" data-event="mark_all_read" data-working="Marking…" data-target="app-notifications" class="ui-touch-target inline-flex items-center text-xs text-link font-medium hover:underline cursor-pointer">Mark all read</button>
 </div>{% endif %}
-<ul class="max-h-80 overflow-y-auto divide-y divide-line py-0.5" aria-label="Recent notifications">
+<ul data-scroll-more class="min-h-0 flex-auto overflow-y-auto divide-y divide-line py-0.5" aria-label="Recent notifications">
 {%- for item in items %}
 <li id="bell-item-{{ item.id }}" class="group">
 <button type="button" data-role="write" data-event="visit" data-target="app-notifications" name="id" value="{{ item.id }}" class="ui-touch-target gap-2 w-full flex items-start px-3 py-2 text-left transition hover:bg-surface-sunken cursor-pointer {% if item.read %}bg-surface-muted/30{% else %}bg-surface{% endif %}">
@@ -42,6 +46,8 @@
 {%- endfor %}
 {% if items.is_empty() %}<li class="ui-inset px-3 text-center text-xs text-ink-subtle">You're all caught up.</li>{% endif %}
 </ul>
+<div data-scroll-more-hint hidden aria-hidden="true" class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-gradient-to-t from-surface via-surface/90 to-transparent pb-1 pt-2 text-xs font-medium text-ink-muted">{% call ui::icon(name="chevron-down", class="size-3.5") %}{% endcall %}Scroll for more</div>
+</div>
 {% if !items.is_empty() %}<div class="border-t border-line bg-surface-muted/30 px-3 py-1.5 text-center">
 <a href="/notifications" class="ui-touch-target inline-flex items-center text-xs font-medium text-link hover:underline">All notifications</a>
 </div>{% endif %}
