@@ -389,10 +389,14 @@ pub(crate) fn column_actions(id: &str, event: &str, framed: bool) -> askama::Res
     Html::render(&table)
 }
 
-/// Phone cards holding a related-record pill. The first row links to its own
-/// record, so its card, number and subject open that record and only the pill
-/// opens the customer. The second row has no page of its own, so its whole
-/// card taps as the pill.
+/// Phone cards holding a related-record pill or multiple links.
+/// - Row 1: own link in Subject and Number, plus a Customer pill (only the
+///   Customer pill opens the customer; Subject and Number open the case).
+/// - Row 2: no own link, one Customer pill (the whole card taps as it).
+/// - Row 3: no own link, two pills (Subject and Customer; the card taps as the
+///   first pill, and Customer opens only from its own cell).
+/// - Row 4: pill in Subject, own link in Number (the card taps as Number, and
+///   the Subject pill opens only from its 44 px cell).
 pub(crate) fn related_pills(id: &str, event: &str, framed: bool) -> askama::Result<Html> {
     let columns = vec![
         FlexColumn::new("subject", "subject", "Subject").unsortable(),
@@ -400,14 +404,14 @@ pub(crate) fn related_pills(id: &str, event: &str, framed: bool) -> askama::Resu
         FlexColumn::new("number", "number", "Number").unsortable(),
         FlexColumn::new("customer", "customer", "Customer").unsortable(),
     ];
-    let pill = |row: &str, customer: &str, name: &str| {
+    let pill = |row: &str, kind: &str, target: &str, name: &str| {
         Html::render(&crate::RelatedRecord::new(
-            format!("{id}-{row}-customer"),
+            format!("{id}-{row}-{kind}"),
             "core/company",
-            customer,
+            target,
             crate::RecordState::Named {
                 label: name.into(),
-                href: Some(format!("#{id}-customer-{customer}")),
+                href: Some(format!("#{id}-{kind}-{target}")),
             },
         ))
     };
@@ -428,8 +432,18 @@ pub(crate) fn related_pills(id: &str, event: &str, framed: bool) -> askama::Resu
                 "status",
                 crate::status_badge(crate::BadgeKind::Warning, "Open"),
             )
-            .cell("number", Cell::text("CS-1042"))
-            .slot("customer", pill("1", "7", "Acme Holdings")?),
+            .slot(
+                "number",
+                Html::render(&RecordLink {
+                    workspace: false,
+                    kind: "sample",
+                    record_id: "1042",
+                    href: &format!("#{id}-case-1042"),
+                    class: "font-medium text-ink-strong hover:underline",
+                    body: Html::text("CS-1042"),
+                })?,
+            )
+            .slot("customer", pill("1", "customer", "7", "Acme Holdings")?),
         FlexRow::new("2")
             .cell("subject", Cell::text("Call taken at reception"))
             .slot(
@@ -437,7 +451,33 @@ pub(crate) fn related_pills(id: &str, event: &str, framed: bool) -> askama::Resu
                 crate::status_badge(crate::BadgeKind::Success, "Closed"),
             )
             .cell("number", Cell::text("CL-88"))
-            .slot("customer", pill("2", "9", "Nusantara Trading")?),
+            .slot("customer", pill("2", "customer", "9", "Nusantara Trading")?),
+        FlexRow::new("3")
+            .slot("subject", pill("3", "contact", "12", "Lee Mei Ling")?)
+            .slot(
+                "status",
+                crate::status_badge(crate::BadgeKind::Neutral, "Ended"),
+            )
+            .cell("number", Cell::text("AT-14"))
+            .slot("customer", pill("3", "call", "44", "Call 44")?),
+        FlexRow::new("4")
+            .slot("subject", pill("4", "contact", "15", "Siti Rahman")?)
+            .slot(
+                "status",
+                crate::status_badge(crate::BadgeKind::Warning, "Active"),
+            )
+            .slot(
+                "number",
+                Html::render(&RecordLink {
+                    workspace: false,
+                    kind: "sample",
+                    record_id: "1088",
+                    href: &format!("#{id}-case-1088"),
+                    class: "font-medium text-ink-strong hover:underline",
+                    body: Html::text("CS-1088"),
+                })?,
+            )
+            .cell("customer", Cell::text("—")),
     ];
     let mut table = FlexTable::new(id, columns, rows)
         .phone_columns(&["subject", "status", "number", "customer"]);
