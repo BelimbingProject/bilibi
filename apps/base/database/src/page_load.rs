@@ -1,7 +1,8 @@
-//! What one page load remembers: answers to access questions and the settings
-//! it read, until the load ends. A page asks whether the same person may open
-//! the same thing, or what a setting says, dozens of times, and every answer is
-//! a trip to the database.
+//! What one page load remembers: answers to access questions, the settings it
+//! read, and the owner reads a page repeats (a tenant's primary company,
+//! active custom-field definitions, label overrides), until the load ends. A
+//! page asks whether the same person may open the same thing, or what a
+//! setting says, dozens of times, and every answer is a trip to the database.
 //!
 //! The host marks a load ([`during`]): opening a page, or a live page drawing
 //! itself again. What a live page draws around an action is a load of its own
@@ -10,7 +11,10 @@
 //! database. The answers live in the load's task, so they
 //! cannot reach another request or outlast this one. Which access questions are
 //! kept, and under what identity, is Tenancy's (`Scope::remembered`); which
-//! saved values, Settings'. This module only says when an answer may be reused.
+//! saved values and repeated reads are kept, and under what key, is each
+//! owner's (`bilibi-settings`, `bilibi-locale`, `bilibi-company`,
+//! `bilibi-custom-fields`, `bilibi-labels`). This module only says when an
+//! answer may be reused.
 //!
 //! A write inside a load ends what came before it. [`page_write::note`], which
 //! every way to write already calls, forgets the answers, and none is given or
@@ -163,9 +167,11 @@ impl Drop for Writing {
 }
 
 /// For `bilibi-tenancy`, which decides what an answer about access depends on,
-/// and for `bilibi-settings` and `bilibi-locale`, for saved values and the
-/// region inferred from them. Everything else asks through
-/// Tenancy's `Scope::remembered`.
+/// for `bilibi-settings` (saved values and company values), `bilibi-locale`
+/// (the region inferred from them), and for the owners of repeated reads:
+/// `bilibi-company` (the tenant's primary company), `bilibi-custom-fields`
+/// (active definitions) and `bilibi-labels` (label overrides). Each key names
+/// everything its read depends on, and a write forgets every kept answer.
 #[doc(hidden)]
 pub mod answers {
     use super::{current, lock, Hash, HashMap, Load, TypeId, Use};

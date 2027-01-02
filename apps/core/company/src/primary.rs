@@ -9,17 +9,34 @@ use crate::{
     Company, FieldError, WriteError,
 };
 use bilibi_audit::{record_action, Attribution};
-use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
+use bilibi_database::{page_load::answers, Change, Db, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{ProofClient, Scope, TenantIdentity};
 use serde_json::json;
 use std::collections::HashSet;
 use tokio_postgres::{GenericClient, Transaction};
 
+/// A tenant's primary company, kept for one page load; a write forgets it.
+#[derive(Eq, Hash, PartialEq)]
+struct PrimaryCompany {
+    tenant: i64,
+}
+
 /// The tenant's primary company, or `None` while the tenant has none. An
 /// assignment that names a soft-deleted or missing company is an invariant
 /// violation (`Error::Internal`), never silently `None`.
 pub async fn primary_company(
+    client: &(impl ProofClient + ?Sized),
+    tenant: i64,
+) -> Result<Option<Identity>> {
+    answers::remember(
+        PrimaryCompany { tenant },
+        primary_company_now(client, tenant),
+    )
+    .await
+}
+
+async fn primary_company_now(
     client: &(impl ProofClient + ?Sized),
     tenant: i64,
 ) -> Result<Option<Identity>> {

@@ -16,7 +16,7 @@ A field label replaces the field's own word only; a column reached through a lin
 
 ## Show a label (owner)
 
-Read the tenant's overrides once per render with `Labels::labels(client, scope)` (`Arc<Labels>` from `bilibi_labels::SERVICE`), then ask the set for each word: `set.menu(id, default)`, `set.record(table, default)` and `set.field(table, field, default)` return the override or `default`. Never cache a set across requests or tenants, and never read `base_labels` yourself.
+Read the tenant's overrides once per render with `Labels::labels(client, scope)` (`Arc<Labels>` from `bilibi_labels::SERVICE`), then ask the set for each word: `set.menu(id, default)`, `set.record(table, default)` and `set.field(table, field, default)` return the override or `default`. Never cache a set across requests or tenants, and never read `base_labels` yourself. Within one page load the overrides are read once and shared until a write or the load ends ([One page load asks once](../authz/README.md#one-page-load-asks-once)).
 
 For column and record-field rendering, follow [Grid's label integration](../grid/README.md#shared-label-rendering). `base/grid` contributes the renamable record types and fields to a `SubjectSource` (`SUBJECTS`), so this module never depends on Grid.
 
