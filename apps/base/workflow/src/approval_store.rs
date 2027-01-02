@@ -618,6 +618,12 @@ pub struct ApprovalPage {
     pub entries: Vec<ApprovalItem>,
     pub next_cursor: Option<crate::PendingCursor>,
 }
+/// The rejection that closed a request, read for the approval page's top notice.
+#[derive(Clone, Debug)]
+pub(crate) struct ApprovalRejection {
+    pub actor: i64,
+    pub reason: String,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ApprovalHistory {
     #[serde(skip)]
@@ -633,6 +639,10 @@ pub struct ApprovalHistory {
     pub(crate) page_facts: Vec<crate::ApprovalSummary>,
     #[serde(skip)]
     pub(crate) page_sections: Vec<crate::ApprovalPageSection>,
+    #[serde(skip)]
+    pub(crate) rejection: Option<ApprovalRejection>,
+    #[serde(skip)]
+    pub(crate) replaced_by: Option<i64>,
     #[serde(skip)]
     pub(crate) deletion: Option<crate::DeletionProgress>,
     pub request: ApprovalRequest,

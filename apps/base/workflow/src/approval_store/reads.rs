@@ -297,7 +297,48 @@ impl Engine {
         if facts.company != saved.company {
             return Err(Error::Forbidden);
         }
-        let current = facts.revision == saved.revision || (show_current && saved.decided());
+        let (rejection, replaced_by) = if show_current {
+            let rejection = if saved.state == "rejected" {
+                sql.query_opt(
+                    "SELECT actor, COALESCE(detail->>'reason','') FROM base_workflow_approval_events WHERE tenant_id=$1 AND request_id=$2 AND event='decision' AND detail->>'state'='rejected' ORDER BY id DESC LIMIT 1",
+                    &[&scope.tenant(), &saved.id],
+                )
+                .await?
+                .map(|row| ApprovalRejection {
+                    actor: row.get(0),
+                    reason: row.get(1),
+                })
+            } else {
+                None
+            };
+            // A later request for another revision of the same subject replaced
+            // this one. It shares this request's company and subject, which the
+            // read above authorized, so a reader of this page may open it too.
+            let replaced_by = if facts.revision != saved.revision {
+                sql.query_opt(
+                    "SELECT id FROM base_workflow_approval_requests WHERE tenant_id=$1 AND company_id=$2 AND case_key=$3 AND subject_type=$4 AND subject_id=$5 AND revision<>$6 AND id>$7 ORDER BY id DESC LIMIT 1",
+                    &[
+                        &scope.tenant(),
+                        &saved.company,
+                        &saved.case,
+                        &saved.subject_type,
+                        &saved.subject_id,
+                        &saved.revision,
+                        &saved.id,
+                    ],
+                )
+                .await?
+                .map(|row| row.get::<_, i64>(0))
+            } else {
+                None
+            };
+            (rejection, replaced_by)
+        } else {
+            (None, None)
+        };
+        let replaced = replaced_by.is_some();
+        let current =
+            !replaced && (facts.revision == saved.revision || (show_current && saved.decided()));
         let page_facts = if show_current && current {
             adapter.approval_page_facts(sql, &scope, &subject).await?
         } else {
@@ -361,6 +402,8 @@ impl Engine {
             summary,
             page_facts,
             page_sections,
+            rejection,
+            replaced_by,
             deletion,
             request: saved,
             events,
