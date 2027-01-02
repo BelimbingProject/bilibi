@@ -300,8 +300,10 @@ def changed_files(base):
 # WALKTHROUGH_PARALLEL walkthroughs at once, and a run uses at most this many
 # besides the reports timing job and the mounted one. Every job starts from the
 # one shared build, so a job costs little more than its walkthroughs; the cap
-# keeps one pull request from taking most of the shared runners.
-JOB_SECONDS = 300
+# keeps one pull request from taking most of the shared runners. Keep
+# JOB_SECONDS times the CI parallel count at 900, so the job count does not
+# change when the parallel count does.
+JOB_SECONDS = 225
 MAX_JOBS = 6
 # `reports` proves eight oversight children overlap under 2.1s: each child's
 # audit insert sleeps 0.3s and the default concurrency is 4, so the bound is
