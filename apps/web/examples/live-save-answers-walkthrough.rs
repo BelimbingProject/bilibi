@@ -13,7 +13,11 @@
 //!   field's version and the save refuses the save;
 //! - a save that changes a setting, a field restriction, a desk, a role or a
 //!   denied permission is answered by a page and panels that show the change;
-//! - two people saving at the same time each see their own answers.
+//! - two people saving at the same time each see their own answers;
+//! - with the shell around the page, a save redraws its menu with the change,
+//!   and the page, panels and shell are one drawing;
+//! - a retried save is not run again, and one new drawing of the page, panels
+//!   and shell answers it.
 //!
 //! A line starting `FAIL` makes the run exit non-zero.
 //!
@@ -66,8 +70,16 @@ const CHANGES: [(&str, &str); 5] = [
     ("denial", DENY),
 ];
 
+/// The menu link in the shell, and the change that removes the permission it
+/// needs.
+const LINK: &str = "href=\"/companies\"";
+const UNLIST: (&str, &str) = ("unlisted", "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,2,'admin.company.list',false) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false");
+
 /// Removes the viewer's permission once the next save has begun.
 static REVOKE: AtomicBool = AtomicBool::new(false);
+/// Removes the menu's permission once the second panel is next drawn, which is
+/// before the shell is.
+static UNLIST_MIDWAY: AtomicBool = AtomicBool::new(false);
 static SAVED: AtomicUsize = AtomicUsize::new(0);
 /// How often [`Counted`] was asked of the database by a drawing and a save.
 static DRAWN: AtomicUsize = AtomicUsize::new(0);
@@ -120,6 +132,18 @@ async fn drawn(db: &Db, scope: &Scope) -> Result<String> {
     Ok(format!("<p>[{}]</p>", verdict(db, scope).await?))
 }
 
+/// Writes as another request does, on a connection and a task of its own.
+async fn elsewhere(sql: &'static str) -> Result<()> {
+    let pool = POOL.get().ok_or(Error::Internal)?.clone();
+    tokio::spawn(async move {
+        let other = pool.open();
+        other.get().await?.batch_execute(sql).await?;
+        Ok::<_, Error>(())
+    })
+    .await
+    .map_err(internal)?
+}
+
 struct Reference;
 impl Page<Scope, Error> for Reference {
     fn render<'a>(&'a self, _request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
@@ -147,22 +171,14 @@ struct PageState;
 impl PageState {
     async fn save(&self, db: &mut Db, scope: &Scope, change: &str) -> Result<()> {
         if REVOKE.swap(false, SeqCst) {
-            // Another request, on a connection of its own.
-            let pool = POOL.get().ok_or(Error::Internal)?.clone();
-            tokio::spawn(async move {
-                let other = pool.open();
-                other.get().await?.batch_execute(DENY).await?;
-                Ok::<_, Error>(())
-            })
-            .await
-            .map_err(internal)??;
+            elsewhere(DENY).await?;
         }
         count(scope, &ACTED).await?;
         count(scope, &ACTED).await?;
         // Asked before the transaction too, where a kept answer would pass.
         bilibi_authz::authorize_key(&**db.get().await?, scope, KEY).await?;
         verdict(db, scope).await?;
-        let sql = CHANGES.iter().find(|one| one.0 == change);
+        let sql = CHANGES.iter().chain([&UNLIST]).find(|one| one.0 == change);
         let tx = db.get_mut().await?.transaction().await?;
         bilibi_authz::authorize_key(&*tx, scope, KEY).await?;
         if let Some((_, sql)) = sql {
@@ -217,6 +233,9 @@ impl LiveState<Scope, Error> for PanelState {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let shown = drawn(request.db, request.scope).await?;
+            if self.0 == PANELS[1] && UNLIST_MIDWAY.swap(false, SeqCst) {
+                elsewhere(UNLIST.1).await?;
+            }
             Ok(LiveBody {
                 html: format!("<div id=\"{}\">{shown}</div>", self.0),
                 ..LiveBody::default()
@@ -268,9 +287,14 @@ fn internal<E: std::fmt::Debug>(error: E) -> Error {
 }
 type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
 
-/// Opens the page for `user` on a framed socket (no shell panels) and returns
-/// the session token with it.
-async fn open(db: &mut Db, host: &str, user: i64) -> Result<(Socket, String)> {
+/// Opens the page for `user` and returns the replies and the session token
+/// with the socket. A framed socket has no shell around the page.
+async fn open(
+    db: &mut Db,
+    host: &str,
+    user: i64,
+    framed: bool,
+) -> Result<(Socket, String, Vec<Value>)> {
     let token = uuid::Uuid::new_v4().simple().to_string();
     let csrf = uuid::Uuid::new_v4().simple().to_string();
     db.get().await?.execute(
@@ -278,7 +302,7 @@ async fn open(db: &mut Db, host: &str, user: i64) -> Result<(Socket, String)> {
         &[&bilibi_base::session::session_id(&token), &user, &csrf],
     ).await?;
     db.release();
-    let mut request = format!("{}/live?framed=true", host.replacen("http", "ws", 1))
+    let mut request = format!("{}/live?framed={framed}", host.replacen("http", "ws", 1))
         .into_client_request()
         .map_err(internal)?;
     let headers = request.headers_mut();
@@ -289,8 +313,8 @@ async fn open(db: &mut Db, host: &str, user: i64) -> Result<(Socket, String)> {
         .await
         .map_err(internal)?;
     let mount = json!({"type": "mount", "path": PATH, "params": {}, "request_id": 1});
-    send(&mut socket, mount).await?;
-    Ok((socket, token))
+    let reply = send(&mut socket, mount).await?;
+    Ok((socket, token, reply))
 }
 /// Every reply to one request: the page or an error, then the panels.
 async fn send(socket: &mut Socket, frame: Value) -> Result<Vec<Value>> {
@@ -317,16 +341,19 @@ async fn send(socket: &mut Socket, frame: Value) -> Result<Vec<Value>> {
     }
     Ok(reply)
 }
-/// Saves the inline field as the browser does.
+/// The frame that saves the inline field, as the browser sends it.
+fn save_frame(request: u64, value: &str) -> Value {
+    json!({"type": "event", "target": "page", "request_id": request, "payload": {
+        "type": "save_field", "id": "1", "field": "name", "value": value,
+        "fact": "save-answers-name", "original": "Ada",
+    }})
+}
 async fn save(socket: &mut Socket, request: u64, value: &str) -> Result<Vec<Value>> {
-    send(
-        socket,
-        json!({"type": "event", "target": "page", "request_id": request, "payload": {
-            "type": "save_field", "id": "1", "field": "name", "value": value,
-            "fact": "save-answers-name", "original": "Ada",
-        }}),
-    )
-    .await
+    send(socket, save_frame(request, value)).await
+}
+/// The shell around the page, when the reply drew it again.
+fn shell(reply: &[Value]) -> Option<&str> {
+    reply.first().filter(|frame| frame["target"] == "app")?["html"].as_str()
 }
 /// What the page and each panel showed.
 fn shown(reply: &[Value]) -> Vec<&str> {
@@ -381,8 +408,8 @@ async fn main() -> Result<()> {
         .await;
     });
     let mut run = Run { failures: 0 };
-    let (mut viewer, token) = open(db, &host, VIEWER).await?;
-    let (mut admin, admin_token) = open(db, &host, ADMIN).await?;
+    let (mut viewer, token, _) = open(db, &host, VIEWER, true).await?;
+    let (mut admin, admin_token, _) = open(db, &host, ADMIN, true).await?;
 
     println!("== what one save asks");
     DRAWN.store(0, SeqCst);
@@ -462,6 +489,71 @@ async fn main() -> Result<()> {
         own,
         "5 saves each",
     );
+    // Their timers would draw, and count, beside the sockets below.
+    drop((viewer, admin));
+
+    println!("== the shell around the page");
+    let (mut unframed, token, mounted) = open(db, &host, VIEWER, false).await?;
+    // A tab out of view is not refreshed on the timer.
+    let hidden = json!({"type": "visibility", "hidden": true});
+    unframed
+        .send(Message::text(hidden.to_string()))
+        .await
+        .map_err(internal)?;
+    run.expect(
+        "the shell's menu starts with the link",
+        shell(&mounted).is_some_and(|html| html.contains(LINK)),
+        LINK,
+    );
+    let reply = save(&mut unframed, 30, UNLIST.0).await?;
+    run.expect(
+        "a save that removes the permission redraws the menu without the link",
+        shell(&reply).is_some_and(|html| !html.contains(LINK)),
+        shown(&reply).join(" | "),
+    );
+    db.get().await?.batch_execute(ALLOW).await?;
+    db.release();
+    UNLIST_MIDWAY.store(true, SeqCst);
+    let reply = save(&mut unframed, 31, "none").await?;
+    let scope = app.security.guard(db, &token).await?;
+    let now = verdict(db, &scope).await?;
+    db.release();
+    let before = shown(&reply);
+    run.expect(
+        "the page, panels and shell are one drawing",
+        before.len() == 3
+            && before.iter().all(|one| *one != now)
+            && shell(&reply).is_some_and(|html| html.contains(LINK)),
+        format!("{} then {now}", before.join(" | ")),
+    );
+
+    println!("== a retried save");
+    DRAWN.store(0, SeqCst);
+    ACTED.store(0, SeqCst);
+    let saved = SAVED.load(SeqCst);
+    let mut retry = save_frame(31, "none");
+    retry["retry"] = json!(true);
+    let reply = send(&mut unframed, retry).await?;
+    let (drawings, acting) = (DRAWN.load(SeqCst), ACTED.load(SeqCst));
+    run.expect(
+        "the save is not run again",
+        acting == 0 && SAVED.load(SeqCst) == saved,
+        acting,
+    );
+    let saw = shown(&reply);
+    run.expect(
+        "the page and both panels show what changed since",
+        saw.len() == 3 && saw.iter().all(|one| *one == now),
+        saw.join(" | "),
+    );
+    run.expect(
+        "the shell's menu shows it too",
+        shell(&reply).is_some_and(|html| !html.contains(LINK)),
+        LINK,
+    );
+    run.expect("one drawing answers the retry", drawings == 1, drawings);
+    db.get().await?.batch_execute(ALLOW).await?;
+    db.release();
 
     if run.failures > 0 {
         println!("{} check(s) failed", run.failures);
