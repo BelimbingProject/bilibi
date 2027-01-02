@@ -245,6 +245,9 @@ healthy default). The URL uses these names (`tab`, `task_search`,
 `task_status`, `task_sort`, `task_dir`, `run_search`, `run_status`,
 `period`, `from`, `to`, `run_sort`, `run_dir`, `page`, `page_size`).
 
+The task list reads every task's switch and all the keep periods its decisions
+need in two queries, not one per task.
+
 `view` reads, `execute` queues Run now, `manage` enables, disables, pauses,
 resumes and changes retention. The page shows controls from the actor's
 effective capabilities, but every command first re-asks

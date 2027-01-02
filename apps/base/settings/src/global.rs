@@ -199,3 +199,24 @@ pub async fn saved(
         .await?
         .get(0))
 }
+
+/// [`saved`] for several keys in one query, in the order given.
+/// A default is not a saved value. No value is read, so no `Scope` is asked for.
+pub async fn saved_many(
+    client: &impl tokio_postgres::GenericClient,
+    keys: &[&str],
+    tenant: Option<i64>,
+) -> bilibi_database::Result<Vec<bool>> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let asked: Vec<&str> = keys.to_vec();
+    let rows = client
+        .query(
+            "SELECT key FROM base_settings WHERE key=ANY($1) AND (scope_type='global' OR (scope_type='tenant' AND ($2::bigint IS NULL OR tenant_id=$2)))",
+            &[&asked, &tenant],
+        )
+        .await?;
+    let found: std::collections::HashSet<String> = rows.into_iter().map(|row| row.get(0)).collect();
+    Ok(keys.iter().map(|key| found.contains(*key)).collect())
+}

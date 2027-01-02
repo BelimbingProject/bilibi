@@ -13,7 +13,7 @@ pub use definition::{
     Validator, ValueType, CONSTRAINTS, DEFINITIONS, NEVER_REVEALED, TENANT_ADMIN,
 };
 pub use encryption::Encryption;
-pub use global::saved;
+pub use global::{saved, saved_many};
 
 use bilibi_database::{page_load::answers, Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Catalog, Module, Service};
