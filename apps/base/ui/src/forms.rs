@@ -1408,6 +1408,10 @@ pub struct Combobox {
     pub field: String,
     pub value: String,
     pub options: Vec<Choice>,
+    /// Id of an [`OptionList`] that holds this control's choices once for the
+    /// page. When set, the listbox renders no option rows and the browser
+    /// copies them from that list each time the list opens.
+    pub options_from: String,
     pub placeholder: String,
     pub errors: Vec<String>,
     /// One line under the box, such as why the fields that depend on it are off.
@@ -1463,6 +1467,14 @@ impl Combobox {
 
     pub fn options(mut self, options: Vec<Choice>) -> Self {
         self.options = options;
+        self
+    }
+
+    /// Take the option rows from the shared [`OptionList`] with this id
+    /// instead of rendering them in this control. The control still holds the
+    /// choices so its label, detail and empty state render as before.
+    pub fn options_from(mut self, id: impl Into<String>) -> Self {
+        self.options_from = id.into();
         self
     }
 
@@ -1618,6 +1630,51 @@ impl Combobox {
         } else {
             &self.label
         }
+    }
+}
+
+/// One page-wide option list for comboboxes that would otherwise repeat the
+/// same choices in every row. Render it once and point each [`Combobox`] at its
+/// id with [`Combobox::options_from`]: the browser copies the rows into a
+/// combobox's listbox when it opens and drops them when it closes, so the
+/// page carries the list once and a live update to it reaches every later open.
+#[derive(Template, Clone, Debug, Default)]
+#[template(
+    source = r#"{% import "forms.html" as forms %}{% call forms::option_list(list=self) %}{% endcall %}"#,
+    ext = "html"
+)]
+pub struct OptionList {
+    pub id: String,
+    pub value: String,
+    pub options: Vec<Choice>,
+    pub detail_below: bool,
+}
+
+impl OptionList {
+    pub fn new(id: impl Into<String>, options: Vec<Choice>) -> Self {
+        Self {
+            id: id.into(),
+            options,
+            ..Self::default()
+        }
+    }
+
+    /// Draw each option's detail smaller, on a second line, matching the
+    /// comboboxes that use the list.
+    pub fn detail_below(mut self) -> Self {
+        self.detail_below = true;
+        self
+    }
+
+    /// The heading drawn above option `index`; see [`group_heading`].
+    pub fn group_heading(&self, index: &usize) -> Option<&str> {
+        group_heading(&self.options, *index)
+    }
+
+    /// The option whose heading names option `index`'s group; see
+    /// [`group_start`].
+    pub fn group_start(&self, index: &usize) -> Option<usize> {
+        group_start(&self.options, *index)
     }
 }
 

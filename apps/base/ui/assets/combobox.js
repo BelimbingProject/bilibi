@@ -36,6 +36,60 @@
 
       this.options = () => Array.from(this.listbox?.querySelectorAll('[role="option"]') || [])
 
+      // A combobox may borrow its option rows from one shared OptionList on
+      // the page (data-options-from). The rows stay in that hidden list until
+      // this list opens, then copy in with this control's ids and leave again
+      // when it closes so a live update to the shared list reaches the next open.
+      this.optionsSource = () => {
+        const id = this.el.dataset.optionsFrom
+        if (!id) return null
+        const source = document.getElementById(id)
+        return source?.content || source || null
+      }
+
+      this.sourceOptions = () => Array.from(this.optionsSource()?.querySelectorAll('[role="option"]') || [])
+
+      this.allOptions = () => {
+        const local = this.options()
+        if (local.some(option => !option.hasAttribute("data-create"))) return local
+        const source = this.sourceOptions()
+        return source.length ? source : local
+      }
+
+      this.materialize = () => {
+        const source = this.optionsSource()
+        if (!source || !this.listbox) return false
+        if (this.options().some(option => !option.hasAttribute("data-create"))) return false
+        const from = this.el.dataset.optionsFrom || ""
+        const to = this.input?.id || this.listbox.id
+        const remap = id => (from && id?.startsWith(from) ? to + id.slice(from.length) : id)
+        const nodes = Array.from(source.children).map(node => {
+          const clone = node.cloneNode(true)
+          clone.setAttribute("data-shared-options", "")
+          const elements = [clone, ...clone.querySelectorAll("[id], [aria-describedby]")]
+          for (const el of elements) {
+            if (el.id) el.id = remap(el.id)
+            if (el.hasAttribute("aria-describedby")) {
+              const ids = el.getAttribute("aria-describedby").split(/\s+/).filter(Boolean).map(remap)
+              el.setAttribute("aria-describedby", ids.join(" "))
+            }
+          }
+          return clone
+        })
+        let anchor = this.noMatches
+        for (const node of nodes) {
+          if (anchor) { anchor.after(node); anchor = node }
+          else this.listbox.appendChild(node)
+        }
+        if (nodes.length) this.bindOptions()
+        return nodes.length > 0
+      }
+
+      this.clearSharedOptions = () => {
+        if (!this.el.dataset.optionsFrom || !this.listbox) return
+        for (const node of [...this.listbox.querySelectorAll("[data-shared-options]")]) node.remove()
+      }
+
       this.createOptions = () => this.options().filter(option => option.hasAttribute("data-create"))
 
       this.createOption = () => this.createOptions()[0] || null
@@ -59,6 +113,7 @@
         this.listbox.hidden = !open
 
         if (!open) {
+          this.clearSharedOptions()
           this.input.removeAttribute("aria-activedescendant")
           this.activeIndex = -1
         }
@@ -156,6 +211,7 @@
           if (selectQuery && !this.serverSearch) this.input.select()
         }
 
+        this.materialize()
         this.applyFilter()
       }
 
@@ -217,7 +273,7 @@
           if (span.textContent !== text) span.textContent = text
         }
         const nameField = this.choiceNameField()
-        const selected = this.options().find(option => option.dataset.value === this.selectedValue
+        const selected = this.allOptions().find(option => option.dataset.value === this.selectedValue
           && (!nameField || option.dataset.name === nameField.value))
         if (!selected && nameField) this.selectedValue = ""
         this.selectedLabel = selected?.dataset.label || ""
@@ -330,6 +386,7 @@
         this.setEditing(true)
         if (!this.open) this.setOpen(true)
         this.activeIndex = 0
+        this.materialize()
         this.applyFilter()
       }
       this.onChange = event => { if (!this.serverSearch) event.stopPropagation() }
@@ -444,7 +501,10 @@
       this.bindOptions()
       this.bindClear()
       if (!this.open) this.restore()
-      else this.setEditing(this.editing)
+      else {
+        this.materialize()
+        this.setEditing(this.editing)
+      }
       this.setOpen(this.open)
       this.applyFilter()
     },
