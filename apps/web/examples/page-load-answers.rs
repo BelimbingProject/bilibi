@@ -11,7 +11,9 @@
 //! with the walkthrough fixture only; exits non-zero when a check does not
 //! hold. One person at two desks, seen by an operator, and through two AI
 //! connections or one connection at two permissions shares no answer, and a
-//! redraw after a write begins with none.
+//! redraw after a write begins with none. The desks, the view-as and two
+//! accounts are also asked through one browser session, so the session cannot
+//! be what keeps their answers apart.
 //!
 //! BILIBI_PAGE_LOAD_ANSWERS=disposable cargo run -p bilibi-web --example page-load-answers
 use bilibi_authz::grants::{Direct, Grants};
@@ -32,6 +34,7 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const KEY: &str = bilibi_company::VIEW;
 const VIEWER: i64 = 2;
+const ADMIN: i64 = 4;
 
 /// Held by the administrator alone.
 const SELDOM: &str = "admin.user.sso.manage";
@@ -364,19 +367,16 @@ async fn asker(scope: &Scope, name: &str) -> Result<String, Error> {
     scope.remembered(Asker, async { Ok(name.to_owned()) }).await
 }
 
-/// Every way one account can ask, in one load: each keeps its own answer.
-async fn askers_apart(
-    app: &bilibi_web::App,
-    db: &mut Db,
-    scopes: &[(&str, Scope)],
-) -> Result<(), Failure> {
+/// The desk, the view-as and the account, each changed on one browser session
+/// and on nothing else.
+async fn one_session(app: &bilibi_web::App, db: &mut Db) -> Result<Vec<(String, Scope)>, Failure> {
+    // Two accounts alike in all but their number.
     db.get().await?.batch_execute(
-        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,4,2) ON CONFLICT DO NOTHING;",
+        "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE \
+             SELECT n,'staff','account' || n || '@example.test',password_hash,1 FROM user_identities, (VALUES(101),(102)) AS added(n) WHERE id=4; \
+         INSERT INTO users(id,tenant_id,identity_id,name) OVERRIDING SYSTEM VALUE VALUES(101,1,101,'First Account'),(102,1,102,'Second Account'); \
+         INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,101,1),(1,102,1),(1,4,2) ON CONFLICT DO NOTHING;",
     ).await?;
-    let mut askers: Vec<(String, Scope)> = scopes
-        .iter()
-        .map(|(name, scope)| ((*name).to_owned(), scope.clone()))
-        .collect();
     let login = app
         .user
         .login(
@@ -385,21 +385,63 @@ async fn askers_apart(
             bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
-    db.get()
-        .await?
-        .execute(
-            "UPDATE sessions SET company_id=2 WHERE id=$1",
-            &[&bilibi_base::session::session_id(&login.token)],
-        )
-        .await?;
-    let moved = app.security.guard(db, &login.token).await?;
-    let person = &scopes[0].1;
-    let desk = |scope: &Scope| scope.current_company().map(|id| id.get());
+    let session = bilibi_base::session::session_id(&login.token);
+    let mut found = Vec::new();
+    let mut fingerprints = BTreeSet::new();
+    for (name, user, operator, company) in [
+        ("one session, admin at the first desk", ADMIN, None, 1),
+        ("one session, admin at the second desk", ADMIN, None, 2),
+        ("one session, the viewer", VIEWER, None, 1),
+        (
+            "one session, admin looking as the viewer",
+            VIEWER,
+            Some(ADMIN),
+            1,
+        ),
+        ("one session, the first account", 101, None, 1),
+        ("one session, the second account", 102, None, 1),
+    ] {
+        db.get()
+            .await?
+            .execute(
+                "UPDATE sessions SET user_id=$2, impersonator_id=$3, company_id=$4 WHERE id=$1",
+                &[&session, &user, &operator, &company],
+            )
+            .await?;
+        let scope = app.security.guard(db, &login.token).await?;
+        fingerprints.insert(
+            scope
+                .browser_session_fingerprint()
+                .map(|hash| hash.to_vec()),
+        );
+        prove(
+            &format!("{name}: the scope is that account at that desk"),
+            scope.user() == user
+                && scope.impersonator().map(|one| one.user()) == operator
+                && scope.current_company().map(|id| id.get()) == Some(company),
+        )?;
+        found.push((name.to_owned(), scope));
+    }
     prove(
-        "the administrator works at two desks",
-        desk(person) == Some(1) && desk(&moved) == Some(2),
+        "all of them signed in with one browser session",
+        fingerprints.len() == 1,
     )?;
-    askers.push(("admin at the second desk".to_owned(), moved));
+    Ok(found)
+}
+
+/// Every way one account can ask, and every way one browser session can, in one
+/// load: each keeps its own answer.
+async fn askers_apart(
+    app: &bilibi_web::App,
+    db: &mut Db,
+    scopes: &[(&str, Scope)],
+) -> Result<(), Failure> {
+    let mut askers: Vec<(String, Scope)> = scopes
+        .iter()
+        .map(|(name, scope)| ((*name).to_owned(), scope.clone()))
+        .collect();
+    askers.extend(one_session(app, db).await?);
+    let person = &scopes[0].1;
     for (connection, permission) in [
         (1, AgentPermission::Review),
         (2, AgentPermission::Review),
