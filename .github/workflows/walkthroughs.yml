@@ -247,6 +247,10 @@ jobs:
           POSTGRES_DB: bilibi
           POSTGRES_PASSWORD: bilibi
           POSTGRES_USER: bilibi
+          # Six walkthroughs run together and several migrate from scratch at
+          # once; the default 64 locks per transaction runs out ("out of
+          # shared memory") in a full-set shard.
+          POSTGRES_INITDB_ARGS: "-c max_locks_per_transaction=256"
         ports:
           - 5432:5432
         options: >-
