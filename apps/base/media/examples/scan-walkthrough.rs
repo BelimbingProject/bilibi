@@ -520,14 +520,19 @@ async fn no_scanner(
         .await
         .map_err(internal)?;
     println!("stored: {}", note.scan_state.as_str());
-    assert_eq!(
-        media
-            .inspect_readable_attachment(client, &manager, &note.public_id)
-            .await
-            .map_err(internal)?
-            .scan_state,
-        ScanState::Unscanned
-    );
+    let single = media
+        .inspect_readable_attachment(client, &manager, &note.public_id)
+        .await
+        .map_err(internal)?;
+    assert_eq!(single.scan_state, ScanState::Unscanned);
+    let batch = media
+        .inspect_readable_attachments(client, &manager, &[&note.public_id])
+        .await;
+    assert_eq!(batch.len(), 1);
+    assert!(matches!(
+        &batch[0],
+        Ok(file) if file.public_id == single.public_id && file.scan_state == single.scan_state
+    ));
     show(
         "download unscanned",
         media
@@ -543,7 +548,16 @@ async fn no_scanner(
             .await,
         Err(bilibi_media::Error::NotScanned)
     ));
-    println!("  ok: inspection refuses an earlier unscanned attachment under required scanning");
+    let batch = media
+        .inspect_readable_attachments(client, &manager, &[&note.public_id])
+        .await;
+    assert!(matches!(
+        batch.as_slice(),
+        [Err(bilibi_media::Error::NotScanned)]
+    ));
+    println!(
+        "  ok: single and batch inspection refuse an earlier unscanned attachment under required scanning"
+    );
     show(
         "upload",
         media

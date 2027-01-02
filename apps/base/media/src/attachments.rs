@@ -570,8 +570,11 @@ impl Media {
             .iter()
             .filter_map(|&index| rows.get(public_ids[index]).map(|row| row.id))
             .collect();
-        let snapshots = match client
-            .query(
+        let snapshots = match self
+            .settings
+            .get_global_with_rows(
+                client,
+                crate::scan::POLICY,
                 &format!("{SELECT} WHERE a.tenant_id=$1 AND a.id=ANY($2)"),
                 &[&tenant, &ids],
             )
@@ -586,19 +589,18 @@ impl Media {
                 return results;
             }
         };
-        let mut snapshots_by_id: HashMap<i64, Row> = HashMap::with_capacity(snapshots.len());
-        for row in snapshots {
-            snapshots_by_id.insert(row.get("id"), row);
+        let mut snapshots_by_id: HashMap<i64, (Row, bilibi_database::Result<Value>)> =
+            HashMap::with_capacity(snapshots.len());
+        for (row, policy) in snapshots {
+            snapshots_by_id.insert(row.get("id"), (row, policy));
         }
-        let mut policy: Option<Value> = None;
-        let mut policy_failed = false;
         for index in authorized {
             let id = public_ids[index];
             let Some(expected) = rows.get(id) else {
                 results[index] = Some(Err(Error::NotFound));
                 continue;
             };
-            let Some(row) = snapshots_by_id.remove(&expected.id) else {
+            let Some((row, policy)) = snapshots_by_id.remove(&expected.id) else {
                 results[index] = Some(Err(Error::NotFound));
                 continue;
             };
@@ -617,35 +619,12 @@ impl Media {
                     continue;
                 }
             };
-            let state = summary.scan_state;
-            let purge_requested = row.get::<_, bool>("purge_requested");
-            let checked = if state == ScanState::Unscanned {
-                if policy_failed {
-                    results[index] =
-                        Some(self.inspect_readable_attachment(client, scope, id).await);
-                    continue;
-                }
-                if policy.is_none() {
-                    match self.settings.get_global(client, crate::scan::POLICY).await {
-                        Ok(value) => policy = Some(value),
-                        Err(_) => {
-                            policy_failed = true;
-                            results[index] =
-                                Some(self.inspect_readable_attachment(client, scope, id).await);
-                            continue;
-                        }
-                    }
-                }
-                Self::check_readability(
-                    state,
-                    purge_requested,
-                    std::future::ready(Ok(policy.clone().unwrap_or(Value::Null))),
-                )
-                .await
-            } else {
-                Self::check_readability(state, purge_requested, std::future::ready(Ok(Value::Null)))
-                    .await
-            };
+            let checked = Self::check_readability(
+                summary.scan_state,
+                row.get::<_, bool>("purge_requested"),
+                std::future::ready(policy),
+            )
+            .await;
             results[index] = Some(checked.map(|()| summary));
         }
         results

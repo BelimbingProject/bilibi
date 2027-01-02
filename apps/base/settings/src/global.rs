@@ -30,6 +30,26 @@ fn saved_value(definition: &Definition, saved: Option<&Stored>) -> Result<Value>
     )
 }
 
+fn snapshot_select(select: &str, index: usize) -> String {
+    format!(
+        "SELECT snapshot.*, setting.setting_value, setting.setting_encrypted
+         FROM ({select}) AS snapshot
+         LEFT JOIN (
+             SELECT CASE WHEN NOT is_encrypted THEN value END AS setting_value,
+                    is_encrypted AS setting_encrypted
+             FROM base_settings WHERE key=${index} AND {GLOBAL_SCOPE}
+         ) AS setting ON true"
+    )
+}
+
+fn snapshot_value(definition: &Definition, row: &Row) -> Result<Value> {
+    global_value(
+        definition,
+        row.get(row.len() - 2),
+        row.get::<_, Option<bool>>(row.len() - 1).unwrap_or(false),
+    )
+}
+
 impl Settings {
     /// Ambient read of one non-secret, global-scope value for consumers that
     /// have no session, such as signed links and workers. Encrypted definitions,
@@ -79,29 +99,38 @@ impl Settings {
         let definition = self.global_definition(key)?;
         let mut args = params.to_vec();
         args.push(&key);
-        let index = args.len();
         let row = client
-            .query_opt(
-                &format!(
-                    "SELECT snapshot.*, setting.setting_value, setting.setting_encrypted
-                     FROM ({select}) AS snapshot
-                     LEFT JOIN (
-                         SELECT CASE WHEN NOT is_encrypted THEN value END AS setting_value,
-                                is_encrypted AS setting_encrypted
-                         FROM base_settings WHERE key=${index} AND {GLOBAL_SCOPE}
-                     ) AS setting ON true"
-                ),
-                &args,
-            )
+            .query_opt(&snapshot_select(select, args.len()), &args)
             .await?;
         Ok(row.map(|row| {
-            let value = global_value(
-                definition,
-                row.get(row.len() - 2),
-                row.get::<_, Option<bool>>(row.len() - 1).unwrap_or(false),
-            );
+            let value = snapshot_value(definition, &row);
             (row, value)
         }))
+    }
+
+    /// Read a multi-row SELECT and a non-secret global setting in one snapshot.
+    /// Same SQL shape, argument order and setting conversion as
+    /// [`Self::get_global_with_row`]; every returned row carries the same
+    /// separate policy result, for rows that do not use it.
+    pub async fn get_global_with_rows(
+        &self,
+        client: &dyn ReadClient,
+        key: &str,
+        select: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<(Row, Result<Value>)>> {
+        let definition = self.global_definition(key)?;
+        let mut args = params.to_vec();
+        args.push(&key);
+        Ok(client
+            .query(&snapshot_select(select, args.len()), &args)
+            .await?
+            .into_iter()
+            .map(|row| {
+                let value = snapshot_value(definition, &row);
+                (row, value)
+            })
+            .collect())
     }
 
     fn global_definition(&self, key: &str) -> Result<&Definition> {
