@@ -11,12 +11,14 @@
 //! transactions and release idle connections across I/O; `submit_attachments`,
 //! `retain_drafts` and `release_drafts` compose into `MutationTransaction`.
 use crate::{
-    audit, release_if_idle, storage, Error, Media, Result, ScanState, Stored, SubjectAction,
+    audit, release_if_idle, storage, AttachmentCheck, Error, Media, Result, ScanState, Stored,
+    SubjectAction,
 };
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_personal_data::RecordHolds;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tokio_postgres::{Client, GenericClient, Row};
 
 /// Never more than this many attachments in one submit or retain.
@@ -430,6 +432,226 @@ impl Media {
         )
         .await?;
         Ok(summary)
+    }
+
+    /// Inspect the metadata and current scan verdict of several private
+    /// attachments. Every id is checked with the same tenant predicate, owner
+    /// `Inspect` permission, private-asset rule and readability policy as
+    /// [`Self::inspect_readable_attachment`], and the returned vector has one
+    /// result per id in the same order: an invalid, missing or foreign id is
+    /// `NotFound`, and one refused file never hides another's answer. It opens
+    /// no bytes and grants no download permission.
+    pub async fn inspect_readable_attachments(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        public_ids: &[&str],
+    ) -> Vec<Result<Attachment>> {
+        if public_ids.is_empty() {
+            return Vec::new();
+        }
+        for (index, id) in public_ids.iter().enumerate() {
+            if public_ids[..index].contains(id) {
+                let mut results = Vec::with_capacity(public_ids.len());
+                for id in public_ids {
+                    results.push(self.inspect_readable_attachment(client, scope, id).await);
+                }
+                return results;
+            }
+        }
+        let tenant = scope.tenant();
+        let mut valid: Vec<&str> = Vec::with_capacity(public_ids.len());
+        for id in public_ids {
+            if valid_public_id(id) && !valid.contains(id) {
+                valid.push(*id);
+            }
+        }
+        let mut rows: HashMap<String, Bound> = HashMap::new();
+        let mut failed: HashMap<String, Error> = HashMap::new();
+        if !valid.is_empty() {
+            match client
+                .query(
+                    &format!("{SELECT} WHERE a.tenant_id=$1 AND a.public_id=ANY($2)"),
+                    &[&tenant, &valid],
+                )
+                .await
+            {
+                Ok(found) => {
+                    for row in found {
+                        let public_id: String = row.get("public_id");
+                        match bound(&row) {
+                            Ok(entry) => {
+                                rows.insert(public_id, entry);
+                            }
+                            Err(error) => {
+                                failed.insert(public_id, error);
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    let mut results = Vec::with_capacity(public_ids.len());
+                    for id in public_ids {
+                        results.push(self.inspect_readable_attachment(client, scope, id).await);
+                    }
+                    return results;
+                }
+            }
+        }
+        let mut checks = Vec::with_capacity(rows.len());
+        for id in &valid {
+            if let Some(row) = rows.get(*id) {
+                checks.push(AttachmentCheck {
+                    subject_type: &row.summary.subject_type,
+                    subject_id: &row.summary.subject_id,
+                    public_id: &row.summary.public_id,
+                });
+            }
+        }
+        let mut authorized_results: HashMap<String, Result<()>> = HashMap::new();
+        if !checks.is_empty() {
+            match self
+                .subjects
+                .authorize_attachments(client, scope, SubjectAction::Inspect, &checks)
+                .await
+            {
+                Ok(answers) if answers.len() == checks.len() => {
+                    for (check, answer) in checks.iter().zip(answers) {
+                        authorized_results.insert(check.public_id.to_owned(), answer);
+                    }
+                }
+                _ => {
+                    for check in &checks {
+                        let answer = self
+                            .subjects
+                            .authorize_attachment(
+                                client,
+                                scope,
+                                check.subject_type,
+                                SubjectAction::Inspect,
+                                check.subject_id,
+                                check.public_id,
+                            )
+                            .await;
+                        authorized_results.insert(check.public_id.to_owned(), answer);
+                    }
+                }
+            }
+        }
+        let mut results: Vec<Option<Result<Attachment>>> =
+            (0..public_ids.len()).map(|_| None).collect();
+        let mut authorized: Vec<usize> = Vec::with_capacity(public_ids.len());
+        for (index, id) in public_ids.iter().enumerate() {
+            if !valid_public_id(id) {
+                results[index] = Some(Err(Error::NotFound));
+                continue;
+            }
+            if let Some(error) = failed.remove(*id) {
+                results[index] = Some(Err(error));
+                continue;
+            }
+            if !rows.contains_key(*id) {
+                results[index] = Some(Err(Error::NotFound));
+                continue;
+            }
+            match authorized_results.remove(*id) {
+                Some(Ok(())) => authorized.push(index),
+                Some(Err(error)) => results[index] = Some(Err(error)),
+                None => results[index] = Some(Err(Error::NotFound)),
+            }
+        }
+        if authorized.is_empty() {
+            return results
+                .into_iter()
+                .map(|result| result.unwrap_or(Err(Error::NotFound)))
+                .collect();
+        }
+        let ids: Vec<i64> = authorized
+            .iter()
+            .filter_map(|&index| rows.get(public_ids[index]).map(|row| row.id))
+            .collect();
+        let snapshots = match client
+            .query(
+                &format!("{SELECT} WHERE a.tenant_id=$1 AND a.id=ANY($2)"),
+                &[&tenant, &ids],
+            )
+            .await
+        {
+            Ok(snapshots) => snapshots,
+            Err(_) => {
+                let mut results = Vec::with_capacity(public_ids.len());
+                for id in public_ids {
+                    results.push(self.inspect_readable_attachment(client, scope, id).await);
+                }
+                return results;
+            }
+        };
+        let mut snapshots_by_id: HashMap<i64, Row> = HashMap::with_capacity(snapshots.len());
+        for row in snapshots {
+            snapshots_by_id.insert(row.get("id"), row);
+        }
+        let mut policy: Option<Value> = None;
+        let mut policy_failed = false;
+        for index in authorized {
+            let id = public_ids[index];
+            let Some(expected) = rows.get(id) else {
+                results[index] = Some(Err(Error::NotFound));
+                continue;
+            };
+            let Some(row) = snapshots_by_id.remove(&expected.id) else {
+                results[index] = Some(Err(Error::NotFound));
+                continue;
+            };
+            if row.get::<_, i64>("media_asset_id") != expected.asset_id {
+                results[index] = Some(Err(Error::NotFound));
+                continue;
+            }
+            if !row.get::<_, bool>("private") {
+                results[index] = Some(Err(Error::InvalidAsset));
+                continue;
+            }
+            let summary = match bound(&row) {
+                Ok(entry) => entry.summary,
+                Err(error) => {
+                    results[index] = Some(Err(error));
+                    continue;
+                }
+            };
+            let state = summary.scan_state;
+            let purge_requested = row.get::<_, bool>("purge_requested");
+            let checked = if state == ScanState::Unscanned {
+                if policy_failed {
+                    results[index] =
+                        Some(self.inspect_readable_attachment(client, scope, id).await);
+                    continue;
+                }
+                if policy.is_none() {
+                    match self.settings.get_global(client, crate::scan::POLICY).await {
+                        Ok(value) => policy = Some(value),
+                        Err(_) => {
+                            policy_failed = true;
+                            results[index] =
+                                Some(self.inspect_readable_attachment(client, scope, id).await);
+                            continue;
+                        }
+                    }
+                }
+                Self::check_readability(
+                    state,
+                    purge_requested,
+                    std::future::ready(Ok(policy.clone().unwrap_or(Value::Null))),
+                )
+                .await
+            } else {
+                Self::check_readability(state, purge_requested, std::future::ready(Ok(Value::Null)))
+                    .await
+            };
+            results[index] = Some(checked.map(|()| summary));
+        }
+        results
+            .into_iter()
+            .map(|result| result.unwrap_or(Err(Error::NotFound)))
+            .collect()
     }
 
     async fn inspect_bound_attachment(
