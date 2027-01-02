@@ -628,10 +628,14 @@ admin_url="$base_url/postgres"
 work=$(mktemp -d)
 logs=${WALKTHROUGH_LOGS:-$work/logs}
 mkdir -p "$logs"
-# The template databases this run made, dropped when it ends. The key set they
-# were built with is shared by every clone (a clone reads the rows the template
-# wrote), and is as disposable as the databases: it guards nothing.
+# The template databases this run makes, dropped when it ends. The key set they
+# are built with is shared by every clone (a clone reads the rows the template
+# wrote), and is as disposable as the databases: it guards nothing. The styles
+# and names are planned before the preparation starts in the background, so the
+# end-of-run cleanup knows every template it may have made.
 prepared_templates=()
+template_styles=()
+template_job=
 template_settings_key=
 template_user_signing_key=
 template_media_signing_key=
@@ -835,6 +839,10 @@ finish() {
   if [[ ${#running[@]} -gt 0 ]]; then
     kill "${!running[@]}" 2>/dev/null || true
     wait
+  fi
+  if [[ -n $template_job ]]; then
+    wait "$template_job" 2>/dev/null || true
+    template_job=
   fi
   for template in "${prepared_templates[@]}"; do
     psql "$admin_url" -qc "DROP DATABASE IF EXISTS $template WITH (FORCE)" >/dev/null 2>&1 || true
@@ -1212,23 +1220,16 @@ template_name() {
 # the commands a walkthrough ran before. run_one then clones it into each
 # walkthrough's own database, which keeps every walkthrough isolated.
 prepare_templates() {
-  local entry name prepare style template dir port seen=' '
-  read -r template_settings_key template_user_signing_key template_media_signing_key < <(
-    python3 -c 'import secrets; print(*(secrets.token_hex(32) for _ in range(3)))'
-  )
-  for entry in "${entries[@]}"; do
-    IFS='|' read -r _ name _ _ prepare _ <<<"$entry"
-    style=$(template_style "$name" "$prepare")
-    [[ -n $style && $seen != *" $style "* ]] || continue
-    seen+="$style "
-    template=$(template_name "$style")
+  local index style template dir port
+  for index in "${!template_styles[@]}"; do
+    style=${template_styles[$index]}
+    template=${prepared_templates[$index]}
     dir="$work/template-$style"
     port=$(free_port)
     mkdir -m 700 "$dir" "$dir/mail" "$dir/cwd"
     step "Prepare the $style template ($template)"
     psql "$admin_url" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $template"
     set_database_zone "$template"
-    prepared_templates+=("$template")
     (
       export DATABASE_URL="$base_url/$template"
       export APP_ORIGIN="http://127.0.0.1:$port"
@@ -1252,7 +1253,7 @@ prepare_templates() {
     ) >"$logs/template-$style.log" 2>&1 || {
       echo "Preparing the $style template failed:" >&2
       tail -n 40 "$logs/template-$style.log" >&2
-      exit 1
+      return 1
     }
   done
 }
@@ -1277,6 +1278,25 @@ for entry in "${entries[@]}"; do
   unmounted+=("$entry")
   [[ " ${pairs[*]} " == *" $folder|$example "* ]] || pairs+=("$folder|$example")
 done
+# Plan the templates this run needs, then prepare them while the examples
+# build: the templates use the already built app and fixture binaries and
+# their own databases, so this work overlaps the link work instead of waiting
+# for it.
+for entry in "${entries[@]}"; do
+  IFS='|' read -r _ name _ _ prepare _ <<<"$entry"
+  style=$(template_style "$name" "$prepare")
+  [[ -n $style ]] || continue
+  [[ " ${template_styles[*]} " == *" $style "* ]] && continue
+  template_styles+=("$style")
+  prepared_templates+=("$(template_name "$style")")
+done
+if [[ ${#template_styles[@]} -gt 0 ]]; then
+  read -r template_settings_key template_user_signing_key template_media_signing_key < <(
+    python3 -c 'import secrets; print(*(secrets.token_hex(32) for _ in range(3)))'
+  )
+  prepare_templates &
+  template_job=$!
+fi
 build_share=0
 if [[ ${#unmounted[@]} -gt 0 ]]; then
   step 'Build the walkthroughs'
@@ -1284,7 +1304,13 @@ if [[ ${#unmounted[@]} -gt 0 ]]; then
   build_examples "${pairs[@]}"
   build_share=$(((SECONDS - started + ${#unmounted[@]} - 1) / ${#unmounted[@]}))
 fi
-prepare_templates
+if [[ -n $template_job ]]; then
+  if ! wait "$template_job"; then
+    echo 'Preparing the template databases failed' >&2
+    exit 1
+  fi
+  template_job=
+fi
 
 # Starts a walkthrough beside this script. Its output and its result wait in
 # $work until report prints them.

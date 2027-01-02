@@ -164,13 +164,34 @@ jobs:
       - name: Free disk space
         run: sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup >/dev/null 2>&1 &
 
-      - run: rustup show active-toolchain || rustup toolchain install
+      # The toolchain install takes seconds that the cache restore below does
+      # not need, so it runs beside it and is waited for just before Cargo.
+      - name: Start installing the Rust toolchain
+        run: |
+          nohup setsid bash -c '
+            status=0
+            (rustup show active-toolchain || rustup toolchain install) > "$1.log" 2>&1 || status=$?
+            echo "$status" > "$1.status"
+          ' _ "$RUNNER_TEMP/rustup" > /dev/null 2>&1 < /dev/null &
       # Another branch's checkout may predate the shared Rust build cache.
       - id: cache
         if: inputs.ref == ''
         uses: ./.github/actions/rust-cache-restore
         with:
           kind: walkthroughs
+
+      - name: Wait for the Rust toolchain
+        run: |
+          for _ in $(seq 1 600); do
+            [ -f "$RUNNER_TEMP/rustup.status" ] && break
+            sleep 1
+          done
+          status=$(cat "$RUNNER_TEMP/rustup.status" 2>/dev/null || echo missing)
+          if [ "$status" != 0 ]; then
+            cat "$RUNNER_TEMP/rustup.log" 2>/dev/null || true
+            echo "Installing the Rust toolchain failed (status $status)" >&2
+            exit 1
+          fi
 
       - name: Build the app, the fixture and each module's dependencies
         env:
@@ -240,25 +261,6 @@ jobs:
       # is wrong and fails. Every other run is in UTC.
       WALKTHROUGH_ZONE: ${{ needs.decide.outputs.clean_database == 'true' && 'Asia/Kuala_Lumpur' || '' }}
 
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_DB: bilibi
-          POSTGRES_PASSWORD: bilibi
-          POSTGRES_USER: bilibi
-          # Six walkthroughs run together and several migrate from scratch at
-          # once; the default 64 locks per transaction runs out ("out of
-          # shared memory") in a full-set shard.
-          POSTGRES_INITDB_ARGS: "-c max_locks_per_transaction=256"
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U bilibi"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
     steps:
       - uses: actions/checkout@v7
         with:
@@ -289,7 +291,49 @@ jobs:
       - name: Free disk space
         run: sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup >/dev/null 2>&1 &
 
-      - run: rustup show active-toolchain || rustup toolchain install
+      # Starting the database here instead of a service container lets its pull,
+      # start and initdb overlap the artifact download, restore and installs
+      # below; it is waited for just before the runner.
+      - name: Start the disposable PostgreSQL
+        run: |
+          nohup setsid bash -c '
+            status=0
+            {
+              docker run --detach --rm --name bilibi-postgres \
+                --env POSTGRES_DB=bilibi \
+                --env POSTGRES_PASSWORD=bilibi \
+                --env POSTGRES_USER=bilibi \
+                --env "POSTGRES_INITDB_ARGS=-c max_locks_per_transaction=256" \
+                --publish 5432:5432 \
+                postgres:18-alpine
+              for _ in $(seq 1 120); do
+                psql "$DATABASE_URL" -Atc "SELECT 1" >/dev/null 2>&1 && break
+                sleep 1
+              done
+              psql "$DATABASE_URL" -Atc "SELECT 1"
+            } > "$1.log" 2>&1 || status=$?
+            echo "$status" > "$1.status"
+          ' _ "$RUNNER_TEMP/postgres" > /dev/null 2>&1 < /dev/null &
+
+      # Installing the toolchain and the programs the walkthroughs call needs
+      # no database or build artifact, so both run while the artifact is
+      # downloaded and restored, and are waited for just before the runner.
+      - name: Start installing the Rust toolchain and the walkthrough programs
+        run: |
+          nohup setsid bash -c '
+            status=0
+            (rustup show active-toolchain || rustup toolchain install) > "$1.log" 2>&1 || status=$?
+            echo "$status" > "$1.status"
+          ' _ "$RUNNER_TEMP/rustup" > /dev/null 2>&1 < /dev/null &
+          nohup setsid bash -c '
+            status=0
+            {
+              sudo apt-get update -qq &&
+              sudo apt-get install -y -qq --no-install-recommends qpdf poppler-utils bubblewrap zip &&
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            } > "$1.log" 2>&1 || status=$?
+            echo "$status" > "$1.status"
+          ' _ "$RUNNER_TEMP/programs" > /dev/null 2>&1 < /dev/null &
       - uses: actions/download-artifact@v7
         with:
           name: walkthrough-build
@@ -301,16 +345,6 @@ jobs:
           tar --extract --file "$RUNNER_TEMP/build/cargo.tar.zst" --use-compress-program zstd --directory "$HOME"
           rm -rf "$RUNNER_TEMP/build"
           python3 "${CACHE_SCRIPT:-scripts/rust-cache.py}" settle
-
-      # qpdf protects PDFs, pdftotext reads exports back, and the PDF and
-      # privacy walkthroughs drive the runner's own Chrome.
-      - name: Install the programs the walkthroughs call
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qpdf poppler-utils bubblewrap zip
-          # Ubuntu 24.04 refuses Chrome's sandbox to an unprivileged process by default.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          echo "WALKTHROUGH_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
 
       - name: Restore the language model
         if: matrix.job.language_model
@@ -329,9 +363,25 @@ jobs:
             echo '::warning::The pinned language model could not be downloaded; language-detection is skipped'
           fi
 
+      - name: Wait for the database, the Rust toolchain and the walkthrough programs
+        run: |
+          for name in postgres rustup programs; do
+            for _ in $(seq 1 600); do
+              [ -f "$RUNNER_TEMP/$name.status" ] && break
+              sleep 1
+            done
+            status=$(cat "$RUNNER_TEMP/$name.status" 2>/dev/null || echo missing)
+            if [ "$status" != 0 ]; then
+              cat "$RUNNER_TEMP/$name.log" 2>/dev/null || true
+              echo "Preparing $name failed (status $status)" >&2
+              exit 1
+            fi
+          done
+          echo "WALKTHROUGH_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
+
       # Disposable CI database: skip WAL fsync so walkthrough writes do not wait
       # on virtual-disk durability. All three settings reload via SIGHUP without
-      # restarting the service container.
+      # restarting the database container.
       - name: Tune disposable PostgreSQL for walkthrough speed
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
