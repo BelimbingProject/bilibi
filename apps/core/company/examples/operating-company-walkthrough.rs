@@ -588,6 +588,138 @@ async fn main() -> Result<()> {
         ),
         "company 0 is invalid",
     )?;
+    // The batch work-target check and the batch effective-grant read give each
+    // account the same answer as the single-account calls, including a
+    // suspended account, an explicit denial and an account with no desk.
+    client
+        .batch_execute(
+            "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE
+             SELECT 94, kind, 'batch-suspended@example.test', password_hash, last_tenant_id FROM user_identities WHERE id=4;
+             INSERT INTO users(id,tenant_id,identity_id,name,status) VALUES(94,1,94,'Batch suspended','suspended');
+             INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,94,1);
+             INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,94,'admin.import.view',true);
+             INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE
+             SELECT 95, kind, 'batch-denied@example.test', password_hash, last_tenant_id FROM user_identities WHERE id=4;
+             INSERT INTO users(id,tenant_id,identity_id,name) VALUES(95,1,95,'Batch denied');
+             INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,95,1);
+             INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,95,'admin.import.view',false);",
+        )
+        .await?;
+    let authentication = app
+        .services
+        .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
+    let batch_accounts = [91_i64, 92, 1, 2, 4, 94, 95, 999999];
+    for company in [None, Some(1), Some(2)] {
+        let single = {
+            let mut answers = Vec::new();
+            for &account in &batch_accounts {
+                answers.push(
+                    bilibi_authz::effective_capabilities_in_company(
+                        &**client,
+                        &wide_scope,
+                        account,
+                        company,
+                    )
+                    .await?,
+                );
+            }
+            answers
+        };
+        let batch = bilibi_authz::effective_capabilities_in_company_many(
+            &**client,
+            &wide_scope,
+            &batch_accounts,
+            company,
+        )
+        .await?;
+        require(
+            batch.len() == single.len()
+                && batch
+                    .iter()
+                    .zip(&single)
+                    .all(|(one, each)| format!("{one:?}") == format!("{each:?}")),
+            format!("effective capabilities batch parity for company {company:?}"),
+        )?;
+    }
+    let mut probe_scopes = Vec::new();
+    for &account in &batch_accounts {
+        if let Ok(one) = authentication
+            .authenticate(&**client, 1, account, String::new())
+            .await
+        {
+            probe_scopes.push(one);
+        }
+    }
+    for company in [1_i64, 2] {
+        for capability in [key, bilibi_company::UPDATE] {
+            let batch = bilibi_authz::authorize_company_proofs(
+                &**client,
+                &probe_scopes,
+                company,
+                capability,
+            )
+            .await?;
+            let mut single = Vec::new();
+            for one in &probe_scopes {
+                single.push(
+                    bilibi_authz::authorize_company_proof(&**client, one, company, capability)
+                        .await,
+                );
+            }
+            require(
+                batch.len() == single.len()
+                    && batch
+                        .iter()
+                        .zip(&single)
+                        .all(|(one, each)| format!("{one:?}") == format!("{each:?}")),
+                format!("company proof batch parity for {capability} in {company}"),
+            )?;
+        }
+    }
+    for company in [1_i64, 2, 9001, 9002, 100] {
+        for capability in [key, bilibi_company::UPDATE] {
+            let batch = bilibi_company::authorize_work_targets(
+                &**client,
+                &authentication,
+                &wide_scope,
+                company,
+                capability,
+                &batch_accounts,
+            )
+            .await?;
+            let mut single = Vec::new();
+            for &account in &batch_accounts {
+                let answer = match authentication
+                    .authenticate(&**client, 1, account, String::new())
+                    .await
+                {
+                    Ok(one) => {
+                        bilibi_company::authorize_work_target(&**client, &one, company, capability)
+                            .await
+                            .map(|_| ())
+                    }
+                    Err(error) => Err(error),
+                };
+                single.push(answer);
+            }
+            require(
+                batch.len() == single.len()
+                    && batch
+                        .iter()
+                        .zip(&single)
+                        .all(|(one, each)| format!("{one:?}") == format!("{each:?}")),
+                format!("work target batch parity for {capability} in {company}"),
+            )?;
+        }
+    }
+    client
+        .batch_execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id IN (94,95);
+             DELETE FROM user_desks WHERE tenant_id=1 AND user_id IN (94,95);
+             DELETE FROM users WHERE tenant_id=1 AND id IN (94,95);
+             DELETE FROM user_identities WHERE id IN (94,95);",
+        )
+        .await?;
     let provider: i64 = client
         .query_one(
             "INSERT INTO user_identity_providers(tenant_id,company_id,public_id,configured_by,method,enabled,enforce_sso) VALUES(1,2,'wt-sso',92,'oidc',true,true) RETURNING id",

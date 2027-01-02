@@ -63,11 +63,16 @@ pub(crate) async fn facts(
     // works in, which is the one its other questions name.
     let at = company.or_else(|| scope.current_company().map(|id| id.get()));
     let account = read(client, scope, user, at).await?;
+    Ok(facts_of(&account, key, company))
+}
+
+/// The facts of `key` in an account already read for `company`.
+pub(crate) fn facts_of(account: &Account, key: &str, company: Option<i64>) -> Facts {
     let given = account.roles.get(key).and_then(|given| match company {
         Some(_) => Some(&given.here),
         None => given.wide.as_ref(),
     });
-    Ok(Facts {
+    Facts {
         live: account.live,
         operator: account.operator,
         denied: account.denied.contains(key),
@@ -76,7 +81,7 @@ pub(crate) async fn facts(
         role: given.is_some_and(|given| given.role),
         via: given.and_then(|given| given.via.clone()),
         rank: given.map(|given| given.rank),
-    })
+    }
 }
 
 const ONE_SQL: &str = "\
@@ -181,6 +186,27 @@ pub(crate) async fn read(
         )
         .await
 }
+
+/// What each of `users` is granted, with its roles in `company`, in one read.
+/// Every id gets an entry, in the same shape [`read`] gives it.
+pub(crate) async fn read_many(
+    client: &dyn bilibi_tenancy::ReadClient,
+    tenant: i64,
+    users: &[i64],
+    company: Option<i64>,
+) -> Result<HashMap<i64, Account>> {
+    let mut found = HashMap::with_capacity(users.len());
+    if users.is_empty() {
+        return Ok(found);
+    }
+    for row in client
+        .query(ALL_MANY_SQL, &[&tenant, &users, &company])
+        .await?
+    {
+        found.insert(row.get(0), decode(&row, 1));
+    }
+    Ok(found)
+}
 async fn all(
     client: &dyn ProofClient,
     tenant: i64,
@@ -191,8 +217,11 @@ async fn all(
         .query_opt(ALL_SQL, &[&tenant, &user, &company])
         .await?
         .ok_or(Error::Internal)?;
+    Ok(Arc::new(decode(&row, 0)))
+}
+fn decode(row: &tokio_postgres::Row, first: usize) -> Account {
     let (keys, permits, ranks): (Vec<String>, Vec<bool>, Vec<i32>) =
-        (row.get(3), row.get(4), row.get(5));
+        (row.get(first + 3), row.get(first + 4), row.get(first + 5));
     let (mut denied, mut direct) = (HashSet::new(), HashMap::new());
     for ((key, permitted), rank) in keys.into_iter().zip(permits).zip(ranks) {
         if permitted {
@@ -201,11 +230,14 @@ async fn all(
             denied.insert(key);
         }
     }
-    let keys: Vec<String> = row.get(6);
+    let keys: Vec<String> = row.get(first + 6);
     let (wide_ranks, wide_roles, wide_vias): (Vec<Option<i32>>, Vec<bool>, Vec<Option<String>>) =
-        (row.get(7), row.get(8), row.get(9));
-    let (ranks, roles, vias): (Vec<i32>, Vec<bool>, Vec<Option<String>>) =
-        (row.get(10), row.get(11), row.get(12));
+        (row.get(first + 7), row.get(first + 8), row.get(first + 9));
+    let (ranks, roles, vias): (Vec<i32>, Vec<bool>, Vec<Option<String>>) = (
+        row.get(first + 10),
+        row.get(first + 11),
+        row.get(first + 12),
+    );
     let wide = wide_ranks
         .into_iter()
         .zip(wide_roles)
@@ -216,10 +248,10 @@ async fn all(
         .zip(roles)
         .zip(vias)
         .map(|((rank, role), via)| Given { role, via, rank });
-    Ok(Arc::new(Account {
-        live: row.get(0),
-        operator: row.get(1),
-        grant_all: row.get(2),
+    Account {
+        live: row.get(first),
+        operator: row.get(first + 1),
+        grant_all: row.get(first + 2),
         denied,
         direct,
         roles: keys
@@ -227,5 +259,60 @@ async fn all(
             .zip(wide.zip(here))
             .map(|(key, (wide, here))| (key, Roles { wide, here }))
             .collect(),
-    }))
+    }
 }
+
+/// [`ALL_SQL`] for a list of accounts ($2 is bigint[]), one row per account in
+/// id order with the user id first.
+const ALL_MANY_SQL: &str = "\
+WITH accounts(user_id) AS ( \
+    SELECT DISTINCT unnest($2::bigint[]) \
+), \
+held AS MATERIALIZED ( \
+    SELECT a.user_id, p.role_id, p.company_id, p.via \
+    FROM accounts a CROSS JOIN LATERAL authz_roles_for($1, a.user_id, $3) p \
+), \
+ranked AS ( \
+    SELECT h.user_id, r.capability, h.company_id, h.via, CASE r.reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END AS rank \
+    FROM held h \
+    JOIN role_capabilities r ON r.tenant_id=$1 AND r.role_id=h.role_id \
+), \
+given AS ( \
+    SELECT user_id, capability, \
+           max(rank) FILTER (WHERE company_id IS NULL) AS wide_rank, \
+           COALESCE(bool_or(via IS NULL) FILTER (WHERE company_id IS NULL), false) AS wide_role, \
+           min(via) FILTER (WHERE company_id IS NULL) AS wide_via, \
+           max(rank) AS rank, bool_or(via IS NULL) AS role, min(via) AS via \
+    FROM ranked GROUP BY user_id, capability \
+), \
+roles_given AS ( \
+    SELECT user_id, \
+           array_agg(capability ORDER BY capability) AS keys, \
+           array_agg(wide_rank ORDER BY capability) AS wide_ranks, \
+           array_agg(wide_role ORDER BY capability) AS wide_roles, \
+           array_agg(wide_via ORDER BY capability) AS wide_vias, \
+           array_agg(rank ORDER BY capability) AS ranks, \
+           array_agg(role ORDER BY capability) AS roles, \
+           array_agg(via ORDER BY capability) AS vias \
+    FROM given GROUP BY user_id \
+), \
+direct_given AS ( \
+    SELECT user_id, \
+           array_agg(capability ORDER BY capability) AS keys, \
+           array_agg(is_allowed ORDER BY capability) AS permits, \
+           array_agg(CASE reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END ORDER BY capability) AS ranks \
+    FROM principal_capabilities \
+    WHERE tenant_id=$1 AND user_id = ANY($2) \
+    GROUP BY user_id \
+) \
+SELECT a.user_id, \
+    EXISTS(SELECT 1 FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL), \
+    EXISTS(SELECT 1 FROM platform_operator o JOIN tenants t ON t.id=o.tenant_id WHERE o.singleton AND o.tenant_id=$1 AND t.status='active' AND t.deleted_at IS NULL), \
+    EXISTS(SELECT 1 FROM held h JOIN roles r ON r.tenant_id=$1 AND r.id=h.role_id WHERE h.user_id=a.user_id AND r.grant_all AND h.company_id IS NULL), \
+    COALESCE(d.keys, '{}'::text[]), COALESCE(d.permits, '{}'::bool[]), COALESCE(d.ranks, '{}'::int[]), \
+    COALESCE(g.keys, '{}'::text[]), COALESCE(g.wide_ranks, '{}'::int[]), COALESCE(g.wide_roles, '{}'::bool[]), COALESCE(g.wide_vias, '{}'::text[]), \
+    COALESCE(g.ranks, '{}'::int[]), COALESCE(g.roles, '{}'::bool[]), COALESCE(g.vias, '{}'::text[]) \
+FROM accounts a \
+LEFT JOIN direct_given d ON d.user_id=a.user_id \
+LEFT JOIN roles_given g ON g.user_id=a.user_id \
+ORDER BY a.user_id";

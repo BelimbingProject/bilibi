@@ -747,6 +747,48 @@ pub async fn effective_capabilities_in_company(
         )
         .await
 }
+/// [`effective_capabilities_in_company`] for a list of accounts, in the order
+/// given. Reads every account's grants and roles in one statement; an account
+/// that is the scope's own keeps the single read so its setup and owner rules
+/// stay the same.
+pub async fn effective_capabilities_in_company_many(
+    client: &impl GenericClient,
+    scope: &Scope,
+    users: &[i64],
+    company: Option<i64>,
+) -> Result<Vec<Effective>> {
+    if users.is_empty() {
+        return Ok(Vec::new());
+    }
+    let vocabulary = crate::vocabulary()?;
+    let mut unique = users.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    let accounts =
+        crate::account::read_many(client.client(), scope.tenant(), &unique, company).await?;
+    let mut out = Vec::with_capacity(users.len());
+    for &user in users {
+        if user == scope.user() {
+            out.push(effective_in_company(client, scope, user, company, None).await?);
+            continue;
+        }
+        let account = accounts
+            .get(&user)
+            .ok_or(bilibi_database::Error::Internal)?;
+        if !account.live {
+            out.push(Effective::default());
+            continue;
+        }
+        out.push(effective_of(
+            vocabulary,
+            account,
+            AccountKind::Staff,
+            false,
+            None,
+        ));
+    }
+    Ok(out)
+}
 /// How far `user` would reach `key` tenant-wide without its direct rule on
 /// `key`: what clearing that rule leaves (#683). `None` when not held then.
 pub(crate) async fn reach_without_direct(
@@ -790,12 +832,32 @@ async fn effective_in_company(
     if !account.live {
         return Ok(Effective::default());
     }
-    let (operator, grant_all) = (account.operator, account.grant_all);
     let kind = if user == scope.user() {
         scope.actor().kind()
     } else {
         AccountKind::Staff
     };
+    let owner = if account.operator && user == scope.user() {
+        match bilibi_tenancy::prove_owner(client.client(), scope).await {
+            Ok(_) => true,
+            Err(bilibi_database::Error::Forbidden | bilibi_database::Error::Unauthorized) => false,
+            Err(error) => return Err(error),
+        }
+    } else {
+        false
+    };
+    Ok(effective_of(vocabulary, &account, kind, owner, without))
+}
+/// The effective grants of one account already read for the company, with the
+/// actor kind and owner standing the caller proved.
+fn effective_of(
+    vocabulary: &crate::Vocabulary,
+    account: &crate::account::Account,
+    kind: AccountKind,
+    owner: bool,
+    without: Option<&str>,
+) -> Effective {
+    let (operator, grant_all) = (account.operator, account.grant_all);
     let kept = |key: &str| without != Some(key);
     let denied: BTreeSet<String> = account
         .denied
@@ -829,15 +891,6 @@ async fn effective_in_company(
             given.map(|given| (key.clone(), Reach::from_rank(given.rank)))
         })
         .collect();
-    let owner = if operator && user == scope.user() {
-        match bilibi_tenancy::prove_owner(client.client(), scope).await {
-            Ok(_) => true,
-            Err(bilibi_database::Error::Forbidden | bilibi_database::Error::Unauthorized) => false,
-            Err(error) => return Err(error),
-        }
-    } else {
-        false
-    };
     let effective: BTreeSet<&'static str> = vocabulary
         .capabilities
         .iter()
@@ -876,7 +929,7 @@ async fn effective_in_company(
             (*key, reach)
         })
         .collect();
-    Ok(Effective {
+    Effective {
         allowed: effective,
         direct_allowed: allowed,
         direct_denied: denied,
@@ -884,7 +937,7 @@ async fn effective_in_company(
         reach,
         operator,
         owner,
-    })
+    }
 }
 
 /// Whether the actor holds everything `target` holds: every capability the

@@ -19,7 +19,7 @@ use answers::{Identity, OperatorTenant, OwnerReceipt, Reproof, SignInPolicy, Wor
 use bilibi_database::{page_load::answers::remember, Context, Error, Result};
 use bilibi_party_ids::{AffiliationId, OrganisationId, PersonId};
 pub use deletion_phrase::{deletion_phrase, DeletionRefusal, ONLY_A_PERSON};
-pub use held_row::{held_row, resume_row_locks, suspend_row_locks, without_row_locks};
+pub use held_row::{held_row, held_rows, resume_row_locks, suspend_row_locks, without_row_locks};
 pub use oversight::{
     ChildGrant, Oversight, OversightScope, MAX_OVERSIGHT_CHILDREN, OVERSIGHT, OVERSIGHT_GRANT,
     OVERSIGHT_MANAGE, OVERSIGHT_READ, OVERSIGHT_VIEW,
@@ -1111,6 +1111,65 @@ impl Authentication {
             .ok_or(Error::Unauthorized)?
             .live_staff(client, scope.tenant(), accounts)
             .await
+    }
+    /// The live staff accounts among `accounts` of `scope`'s tenant as sealed
+    /// scopes, in id order, for owner checks that name their company explicitly.
+    /// Each scope carries the tenant and a staff actor, this authentication and
+    /// no chosen company, CSRF value or display fields; it is never for display
+    /// or for acting as the account. Non-staff, unknown and frozen accounts are
+    /// left out, as [`Authentication::live_staff`] leaves them out.
+    pub async fn live_staff_scopes(
+        &self,
+        client: &dyn ProofClient,
+        scope: &Scope,
+        accounts: &[i64],
+    ) -> Result<Vec<(i64, Scope)>> {
+        if accounts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(row) = client
+            .query_opt(
+                "SELECT name FROM tenants WHERE id=$1 AND deleted_at IS NULL AND status='active'",
+                &[&scope.tenant()],
+            )
+            .await?
+        else {
+            return Ok(Vec::new());
+        };
+        let tenant_name: String = row.get(0);
+        let live = self.live_staff(client, scope, accounts).await?;
+        Ok(live
+            .into_iter()
+            .map(|account| {
+                let scope = Scope {
+                    tenant: scope.tenant(),
+                    actor: Actor {
+                        user: account,
+                        kind: AccountKind::Staff,
+                        person: None,
+                        organisation: None,
+                        affiliation: None,
+                        principal: None,
+                    },
+                    agent: None,
+                    impersonator: None,
+                    authentication: self.clone(),
+                    job: false,
+                    step_up: None,
+                    deletion_phrase: None,
+                    sign_in: None,
+                    company: None,
+                    pinned_company: None,
+                    withheld: None,
+                    tenant_name: tenant_name.clone(),
+                    user_name: String::new(),
+                    email: String::new(),
+                    csrf: String::new(),
+                    setup: None,
+                };
+                (account, scope)
+            })
+            .collect())
     }
     /// Authentication edge only: IDs must come from a durable credential/session.
     /// This method establishes identity; it grants no capabilities.
