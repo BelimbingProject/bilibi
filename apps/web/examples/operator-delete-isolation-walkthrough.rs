@@ -1219,7 +1219,7 @@ async fn main() -> Result<()> {
     });
     checks.check(
         "GET /login while signed out ignores and clears stale bilibi_tenant_entry cookie",
-        get_status == 200 && get_cleared_cookie && !get_body.contains("Cancel workspace switch"),
+        get_status == 200 && get_cleared_cookie && !get_body.contains("Cancel company switch"),
     );
 
     let form_body = format!(

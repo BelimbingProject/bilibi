@@ -1364,7 +1364,7 @@ async fn invitation_card(
     card(
         db,
         app,
-        "Join workspace",
+        "Join company",
         InvitationPage::new(form).map_err(|_| Error::Internal)?,
         None,
         FlashMap::default(),
@@ -1688,9 +1688,9 @@ pub async fn accept_invitation(
                 db,
                 &app,
                 &format!("Joined {}", invitation.tenant_name),
-                "The invitation is accepted. You can return to your workspace.",
+                "The invitation is accepted.",
                 WORKSPACE,
-                "Open workspace",
+                "Open dashboard",
                 StatusCode::OK,
             )
             .await

@@ -41,8 +41,8 @@ pub const PASSWORD_RESET: &str = "Your password has been reset.";
 /// Sign-in refused for a right credential whose company is archived.
 pub const COMPANY_ARCHIVED: &str =
     "This account's company is archived, so it can no longer sign in.";
-/// Sign-in refused for a right credential without a live workspace identity.
-pub const WORKSPACE_UNAVAILABLE: &str = "This account is not attached to an active workspace.";
+/// Sign-in refused for a right credential without a live company identity.
+pub const WORKSPACE_UNAVAILABLE: &str = "This account is not attached to an active company.";
 
 /// What the sign-in card shows for one request.
 #[derive(Clone, Debug, Default)]
@@ -65,9 +65,9 @@ pub struct LoginForm {
 }
 
 /// The line after the brand on the sign-in page:
-/// the platform operator's company once provisioned, else why not. Every
-/// state but `Ready` reads "Platform workspace not provisioned"; `data-state`
-/// keeps the distinction.
+/// the platform operator's company once provisioned, else why not. `Ready`
+/// reads the company name, `NotProvisioned` links to setup, and a failed
+/// lookup asks the reader to try again; `data-state` keeps the distinction.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LoginWorkspace {
     /// The operator's primary company display name.

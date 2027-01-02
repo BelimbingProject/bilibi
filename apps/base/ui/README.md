@@ -159,7 +159,7 @@ The running specimen at `/assets/ui-components.html#specimen-markdown` pairs the
 - **Sizes:** `WordmarkSize::Sidebar` for the workspace sidebar header at menu-label scale. Use `WordmarkSize::Credential` above a credential card.
 - **Link:** pass the home or dashboard address as `href`. The `label` says where it goes after the brand's name ("home", "dashboard") for assistive technology.
 - **Font:** `static/fonts/lexend-wordmark.woff2` holds only the letters b, i and l. See [assets](assets/README.md#pinned-sources-and-licenses).
-- **Credential pages:** `AuthLayout` wraps one card body with the wordmark. On sign-in, the installation owner's company (`LoginWorkspace`) appears below the wordmark. Card bodies use the macros in `templates/credential.html` (`heading`, `link`, `back`).
+- **Credential pages:** `AuthLayout` wraps one card body with the wordmark. On sign-in, the installation owner's company (`LoginWorkspace`) appears below the wordmark; a missing company links to `/setup/platform-operator` and a failed lookup asks to try again. Card bodies use the macros in `templates/credential.html` (`heading`, `link`, `back`).
 
 ## Signed-in standalone reviews
 
