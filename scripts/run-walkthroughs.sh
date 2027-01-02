@@ -23,7 +23,7 @@
 # walkthroughs scripts/select-walkthroughs.py picks, spread over jobs by time,
 # with `reports` in its own job (docs/runtime-parity.md).
 # WALKTHROUGH_PARALLEL runs that many walkthroughs at once (default 1; CI uses
-# 3), each with its own database, port and log, and each one's output is printed
+# 6), each with its own database, port and log, and each one's output is printed
 # in one block when it ends. The mounted group always runs one at a time, after
 # the others, because it changes the checkout.
 #
