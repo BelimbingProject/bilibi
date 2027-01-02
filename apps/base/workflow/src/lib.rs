@@ -28,7 +28,8 @@ mod web;
 pub use approval::{
     candidate_scope, ApprovalAccess, ApprovalAdapter, ApprovalBlock, ApprovalCase,
     ApprovalDecisionAction, ApprovalIdentities, ApprovalOutcome, ApprovalPageSection,
-    ApprovalSubject, ApprovalSummary, ApprovalTable, ApprovalVote, DeletionName, DeletionProgress,
+    ApprovalSubject, ApprovalSummary, ApprovalTable, ApprovalTableColumn, ApprovalVote,
+    DeletionName, DeletionProgress,
 };
 pub use approval_contract::{
     approval_decision_schema, approval_delegation_schema, approval_policy_schema,

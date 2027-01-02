@@ -816,7 +816,14 @@ fn approval_table_card(
     let columns = table
         .columns
         .iter()
-        .map(|label| Column::new(label.as_str()))
+        .map(|column| {
+            let view = Column::new(column.label.as_str());
+            if column.figure {
+                view.right()
+            } else {
+                view
+            }
+        })
         .collect();
     let rows = table
         .rows

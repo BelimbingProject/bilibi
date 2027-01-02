@@ -91,6 +91,31 @@ pub enum ApprovalPageSection {
     Fact(ApprovalSummary),
     Table(ApprovalTable),
 }
+/// A column heading on an approval page table, and whether it holds figures.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ApprovalTableColumn {
+    /// The heading shown above the column.
+    pub label: String,
+    /// True for figures such as amounts and counts: right-aligned with tabular
+    /// numerals on the desktop table.
+    pub figure: bool,
+}
+impl ApprovalTableColumn {
+    /// A text column.
+    pub fn text(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            figure: false,
+        }
+    }
+    /// A figure column: amounts, counts and other numbers.
+    pub fn figure(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            figure: true,
+        }
+    }
+}
 /// A small table on the approval page: labelled columns and one text per
 /// cell, for comparing offers, lines or amounts. Return only values the reader
 /// may see, as with [`ApprovalSummary`].
@@ -99,7 +124,7 @@ pub struct ApprovalTable {
     /// A short caption naming what the table compares.
     pub label: String,
     /// The column headings, left to right.
-    pub columns: Vec<String>,
+    pub columns: Vec<ApprovalTableColumn>,
     /// One row per record, with one value for every column.
     pub rows: Vec<Vec<String>>,
 }

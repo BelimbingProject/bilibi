@@ -807,7 +807,11 @@ impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
             Ok(vec![bilibi_workflow::ApprovalPageSection::Table(
                 bilibi_workflow::ApprovalTable {
                     label: "Offers".into(),
-                    columns: vec!["Offer".into(), "Amount".into(), "Lead time".into()],
+                    columns: vec![
+                        bilibi_workflow::ApprovalTableColumn::text("Offer"),
+                        bilibi_workflow::ApprovalTableColumn::figure("Amount"),
+                        bilibi_workflow::ApprovalTableColumn::text("Lead time"),
+                    ],
                     rows,
                 },
             )])

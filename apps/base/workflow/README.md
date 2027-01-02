@@ -688,7 +688,7 @@ Leave out what the case does not use. These defaults refuse:
 - **`approval_blocked`** says why this person cannot give the approval although they may decide it, for example because the work it starts could not finish as them. Its `ApprovalBlock` holds one sentence for the reason, the next step in a few words, and the page to take it on when this person can use it. It is asked only for the final vote, the one that approves the request: an earlier step or seat is never blocked. For that vote the approval page shows it in place of Approve, the decision is refused with it before a phrase or 2FA code is checked, and they can still reject. By default nothing stands in the way.
 - **`deletion_progress`** says where that deletion stands once it is approved: started, finished or stopped, in one short line that also says where to see more. Read it from your own record. Without it the page says only "Approved".
 - **`approval_page_facts`** adds facts after the summary on the approval page only. Agent reads, decision previews and stored reviews do not carry them, so put free personal text here rather than in the summary. By default there are none.
-- **`approval_page_sections`** adds labelled facts and small tables after `approval_page_facts`, in order, on the approval page only. A table (`ApprovalPageSection::Table(ApprovalTable { label, columns, rows })`) compares offers, lines or amounts with labelled columns and stacks each row as labelled values on a phone. A table must have at least one column and one row, and every row must have one value per column; a malformed table refuses the page with `Invalid`. Return only values the viewer may see: the adapter's `inspect` and `authorize_company` read that admitted the page is the only permission check, exactly as for the summary and `approval_page_facts`. Agent reads, decision previews and stored reviews do not carry these sections. By default there are none.
+- **`approval_page_sections`** adds labelled facts and small tables after `approval_page_facts`, in order, on the approval page only. A table (`ApprovalPageSection::Table(ApprovalTable { label, columns, rows })`) compares offers, lines or amounts. Each column is `ApprovalTableColumn::text(label)` or `ApprovalTableColumn::figure(label)`: figure columns are right-aligned with tabular numerals on the desktop table, and on a phone every row stacks as labelled values with the column label above each value. A table must have at least one column and one row, and every row must have one value per column; a malformed table refuses the page with `Invalid`. Return only values the viewer may see: the adapter's `inspect` and `authorize_company` read that admitted the page is the only permission check, exactly as for the summary and `approval_page_facts`. Agent reads, decision previews and stored reviews do not carry these sections. By default there are none.
 
   ```rust
   fn approval_page_sections<'a>(
@@ -705,7 +705,11 @@ Leave out what the case does not use. These defaults refuse:
               }),
               ApprovalPageSection::Table(ApprovalTable {
                   label: "Offers".into(),
-                  columns: vec!["Offer".into(), "Amount".into(), "Lead time".into()],
+                  columns: vec![
+                      ApprovalTableColumn::text("Offer"),
+                      ApprovalTableColumn::figure("Amount"),
+                      ApprovalTableColumn::text("Lead time"),
+                  ],
                   rows: vec![
                       vec!["A".into(), "12500.00 MYR".into(), "5 working days".into()],
                       vec!["B".into(), "11900.00 MYR".into(), "8 working days".into()],
