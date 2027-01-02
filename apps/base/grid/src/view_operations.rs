@@ -80,10 +80,30 @@ async fn page_columns(
     scope: &Scope,
     metadata: &PageMetadata,
 ) -> bilibi_database::Result<crate::PageColumns> {
-    let views = BOUND.get().cloned().ok_or(Error::Internal)?;
-    let mut columns = (metadata.columns)(client, scope, views).await?;
+    let mut columns = mounted_columns(client, scope, metadata).await?;
     columns.refresh_offers(client, scope).await?;
     Ok(columns)
+}
+
+async fn mounted_columns(
+    client: &tokio_postgres::Client,
+    scope: &Scope,
+    metadata: &PageMetadata,
+) -> bilibi_database::Result<crate::PageColumns> {
+    let views = BOUND.get().cloned().ok_or(Error::Internal)?;
+    (metadata.columns)(client, scope, views).await
+}
+
+/// The database table a page reads, after its own access checks, without
+/// reading the table's offered columns.
+async fn page_table(
+    client: &tokio_postgres::Client,
+    scope: &Scope,
+    metadata: &PageMetadata,
+) -> bilibi_database::Result<String> {
+    let columns = mounted_columns(client, scope, metadata).await?;
+    authorize_table_page(client, scope, columns.table()).await?;
+    Ok(columns.table().to_owned())
 }
 
 async fn authorized_page(
@@ -174,15 +194,15 @@ async fn readable_pages(
         {
             continue;
         }
-        match page_columns(sql, scope, page).await {
-            Ok(cols) => {
-                if installed.table(cols.table()).is_some_and(|table| {
+        match page_table(sql, scope, page).await {
+            Ok(table) => {
+                if installed.table(&table).is_some_and(|table| {
                     table.has_additional_capabilities()
                         && table.required_capabilities().any(|key| !held.contains(key))
                 }) {
                     continue;
                 }
-                readable.push((*page, cols.table().to_owned()));
+                readable.push((*page, table));
             }
             Err(Error::Forbidden | Error::NotFound) => continue,
             Err(error) => return Err(error.into()),
