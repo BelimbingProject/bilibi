@@ -156,8 +156,8 @@ pub use list_state::{
     matches_search, Filter, ListSpec, ListState, PageCounts, PageWindow, SortDir,
 };
 pub use lists::{
-    Column, EmptyState, FilterToolbar, Pagination, RecordLink, Row, SortView, Table, TableEmpty,
-    ToolbarControl,
+    Column, EmptyState, FilterToolbar, Pagination, RecordLink, Row, SortView, StackedTable, Table,
+    TableEmpty, ToolbarControl,
 };
 pub use page_history::{page_history_anchor, with_page_history, PAGE_HISTORY};
 pub use page_search::{page_search, RecordGroup, RecordHit, SearchPage, SearchRecords};

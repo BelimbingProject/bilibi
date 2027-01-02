@@ -732,6 +732,23 @@ impl<'a> Table<'a> {
     }
 }
 
+/// The same compact table, with each row stacked into labelled cells below
+/// 640 px instead of scrolling sideways.
+#[derive(Template, Clone, Debug)]
+#[template(
+    source = r#"{% import "lists.html" as lists %}{% call lists::stacked_table(t=self.table) %}{% endcall %}"#,
+    ext = "html"
+)]
+pub struct StackedTable<'a> {
+    pub table: &'a Table<'a>,
+}
+
+impl<'a> StackedTable<'a> {
+    pub fn new(table: &'a Table<'a>) -> Self {
+        Self { table }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum EmptyMode {
     Missing { title: String, reason: String },

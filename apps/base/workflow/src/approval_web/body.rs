@@ -224,7 +224,17 @@ impl State {
                             ..Alert::default()
                         })?);
                     }
-                    if !history.summary.is_empty() {
+                    let has_facts = !history.summary.is_empty()
+                        || !history.page_facts.is_empty()
+                        || history
+                            .page_sections
+                            .iter()
+                            .any(|section| matches!(section, ApprovalPageSection::Fact(_)));
+                    let has_tables = history
+                        .page_sections
+                        .iter()
+                        .any(|section| matches!(section, ApprovalPageSection::Table(_)));
+                    if has_facts || has_tables {
                         if request.decided() {
                             parts.push(render(SectionHeading {
                                 title: "Current record",
@@ -243,43 +253,59 @@ impl State {
                             .display
                             .display(&**client, scope, None, locale)
                             .await?;
-                        let items = history
-                            .summary
-                            .iter()
-                            .chain(&history.page_facts)
-                            .enumerate()
-                            .map(|(index, item)| {
-                                let value = if let Ok(at) = item.value.parse::<jiff::Timestamp>() {
-                                    let rendered = display.render(
-                                        at,
-                                        bilibi_datetime::Format::DateTime,
-                                        bilibi_datetime::Precision::Minute,
-                                    );
-                                    let instant = Instant::new(
-                                        &rendered.iso,
-                                        &rendered.text,
-                                        &rendered.company,
-                                        &rendered.utc,
-                                        rendered.mode.as_str(),
-                                    );
-                                    render(bilibi_ui::flex_table::InstantView {
-                                        id: &format!("approval-summary-{index}"),
-                                        instant: &instant,
-                                    })?
-                                } else {
-                                    Html::text(&item.value)
-                                };
-                                Ok(Fact {
-                                    title: &item.label,
-                                    value,
-                                    ..Fact::default()
-                                })
-                            })
-                            .collect::<Result<Vec<_>>>()?;
-                        parts.push(render(Facts {
-                            id: "approval-proposal",
-                            items,
-                        })?);
+                        let mut blocks = Vec::new();
+                        let mut pending = Vec::new();
+                        let mut fact_blocks = 0usize;
+                        let mut table_index = 0usize;
+                        let mut index = 0usize;
+                        for item in history.summary.iter().chain(&history.page_facts) {
+                            pending.push(approval_fact(
+                                &display,
+                                &format!("approval-summary-{index}"),
+                                item,
+                            )?);
+                            index += 1;
+                        }
+                        for section in &history.page_sections {
+                            match section {
+                                ApprovalPageSection::Fact(item) => {
+                                    pending.push(approval_fact(
+                                        &display,
+                                        &format!("approval-summary-{index}"),
+                                        item,
+                                    )?);
+                                    index += 1;
+                                }
+                                ApprovalPageSection::Table(table) => {
+                                    if !pending.is_empty() {
+                                        let id = if fact_blocks == 0 {
+                                            "approval-proposal".to_owned()
+                                        } else {
+                                            format!("approval-facts-{fact_blocks}")
+                                        };
+                                        blocks.push(render(Facts {
+                                            id: &id,
+                                            items: std::mem::take(&mut pending),
+                                        })?);
+                                        fact_blocks += 1;
+                                    }
+                                    blocks.push(approval_table_card(table_index, table, &display)?);
+                                    table_index += 1;
+                                }
+                            }
+                        }
+                        if !pending.is_empty() {
+                            let id = if fact_blocks == 0 {
+                                "approval-proposal".to_owned()
+                            } else {
+                                format!("approval-facts-{fact_blocks}")
+                            };
+                            blocks.push(render(Facts {
+                                id: &id,
+                                items: pending,
+                            })?);
+                        }
+                        parts.extend(blocks);
                     }
                     let mut actions = Vec::new();
                     if let Some(item) = &self.detail {
@@ -739,4 +765,91 @@ impl State {
         .render()
         .map_err(|_| Error::Internal)
     }
+}
+
+fn approval_fact<'a>(
+    display: &bilibi_datetime::DisplayContext,
+    id: &str,
+    item: &'a ApprovalSummary,
+) -> Result<Fact<'a>> {
+    Ok(Fact {
+        title: &item.label,
+        value: approval_value(display, id, &item.value)?,
+        ..Fact::default()
+    })
+}
+
+fn approval_value(
+    display: &bilibi_datetime::DisplayContext,
+    id: &str,
+    value: &str,
+) -> Result<Html> {
+    if let Ok(at) = value.parse::<jiff::Timestamp>() {
+        let rendered = display.render(
+            at,
+            bilibi_datetime::Format::DateTime,
+            bilibi_datetime::Precision::Minute,
+        );
+        let instant = Instant::new(
+            &rendered.iso,
+            &rendered.text,
+            &rendered.company,
+            &rendered.utc,
+            rendered.mode.as_str(),
+        );
+        return render(bilibi_ui::flex_table::InstantView {
+            id,
+            instant: &instant,
+        });
+    }
+    Ok(Html::text(value))
+}
+
+fn approval_table_card(
+    index: usize,
+    table: &ApprovalTable,
+    display: &bilibi_datetime::DisplayContext,
+) -> Result<Html> {
+    let table_id = format!("approval-table-{index}");
+    let rows_id = format!("{table_id}-rows");
+    let card_id = format!("approval-table-card-{index}");
+    let columns = table
+        .columns
+        .iter()
+        .map(|label| Column::new(label.as_str()))
+        .collect();
+    let rows = table
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(row_index, cells)| -> Result<Row> {
+            let cells = cells
+                .iter()
+                .enumerate()
+                .map(|(cell_index, value)| {
+                    approval_value(
+                        display,
+                        &format!("{table_id}-{row_index}-{cell_index}"),
+                        value,
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Row {
+                id: format!("{table_id}-row-{row_index}"),
+                cells,
+                actions: Html::EMPTY,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut view = bilibi_ui::Table::new(&rows_id, columns);
+    view.caption = &table.label;
+    view.rows = rows;
+    view.framed = false;
+    render(Card {
+        id: &card_id,
+        title: &table.label,
+        inner_class: "p-0",
+        body: render(bilibi_ui::StackedTable::new(&view))?,
+        ..Card::default()
+    })
 }

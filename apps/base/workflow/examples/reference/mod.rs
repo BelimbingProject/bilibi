@@ -436,7 +436,8 @@ inventory::submit! { bilibi_module_registry::Module {
     migrations:&[("extensions-workflow-reference-001-records","CREATE TABLE workflow_reference_records(id bigint PRIMARY KEY,tenant_id bigint NOT NULL REFERENCES tenants(id),status text NOT NULL DEFAULT 'pending',version bigint NOT NULL DEFAULT 0,action_count integer NOT NULL DEFAULT 0,facade_value integer NOT NULL DEFAULT 0)"),
     ("extensions-workflow-reference-002-listeners","CREATE TABLE workflow_reference_listener_effects(id bigserial PRIMARY KEY,tenant_id bigint NOT NULL,event_key text NOT NULL,listener text NOT NULL); CREATE TABLE workflow_reference_listener_gate(singleton boolean PRIMARY KEY CHECK(singleton),fail_second boolean NOT NULL DEFAULT true,wait_seconds integer NOT NULL DEFAULT 0); INSERT INTO workflow_reference_listener_gate(singleton) VALUES(true)"),
     ("extensions-workflow-reference-003-approval-facts","CREATE TABLE workflow_reference_approval_facts(record_id bigint PRIMARY KEY,tenant_id bigint NOT NULL,company_id bigint NOT NULL,prepared_by bigint NOT NULL,manager_id bigint NOT NULL DEFAULT 1,amount text NOT NULL DEFAULT '12500.00',currency text NOT NULL DEFAULT 'MYR',resource_type text NOT NULL DEFAULT 'controlled',revision text NOT NULL DEFAULT '1',closed boolean NOT NULL DEFAULT false,fail_effect boolean NOT NULL DEFAULT false)"),
-    ("extensions-workflow-reference-004-followups","CREATE TABLE workflow_reference_followups(id bigserial PRIMARY KEY,tenant_id bigint NOT NULL,record_id bigint NOT NULL,revision text NOT NULL,UNIQUE(tenant_id,record_id,revision))")],
+    ("extensions-workflow-reference-004-followups","CREATE TABLE workflow_reference_followups(id bigserial PRIMARY KEY,tenant_id bigint NOT NULL,record_id bigint NOT NULL,revision text NOT NULL,UNIQUE(tenant_id,record_id,revision))"),
+    ("extensions-workflow-reference-005-approval-lines","ALTER TABLE workflow_reference_approval_facts ADD COLUMN approval_lines jsonb NOT NULL DEFAULT '[]'::jsonb")],
 } }
 inventory::submit! { Registration::new(
     bilibi_authz::VOCABULARY,
@@ -782,6 +783,34 @@ impl bilibi_workflow::ApprovalAdapter for ApprovalOwner {
                     },
                 ],
             })
+        })
+    }
+    fn approval_page_sections<'a>(
+        &'a self,
+        sql: &'a Transaction<'_>,
+        scope: &'a Scope,
+        subject: &'a Subject,
+    ) -> OwnerFuture<'a, Vec<bilibi_workflow::ApprovalPageSection>> {
+        Box::pin(async move {
+            let row = sql
+                .query_opt(
+                    "SELECT approval_lines FROM workflow_reference_approval_facts WHERE tenant_id=$1 AND record_id=$2",
+                    &[&scope.tenant(), &subject.id],
+                )
+                .await?
+                .ok_or(Error::NotFound)?;
+            let rows: Vec<Vec<String>> =
+                serde_json::from_value(row.get(0)).map_err(|_| Error::Invalid)?;
+            if rows.is_empty() {
+                return Ok(Vec::new());
+            }
+            Ok(vec![bilibi_workflow::ApprovalPageSection::Table(
+                bilibi_workflow::ApprovalTable {
+                    label: "Offers".into(),
+                    columns: vec!["Offer".into(), "Amount".into(), "Lead time".into()],
+                    rows,
+                },
+            )])
         })
     }
     fn cover_candidate<'a>(

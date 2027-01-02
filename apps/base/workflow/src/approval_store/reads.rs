@@ -303,6 +303,19 @@ impl Engine {
         } else {
             Vec::new()
         };
+        let page_sections = if show_current && current {
+            let sections = adapter
+                .approval_page_sections(sql, &scope, &subject)
+                .await?;
+            for section in &sections {
+                if let ApprovalPageSection::Table(table) = section {
+                    table.validate()?;
+                }
+            }
+            sections
+        } else {
+            Vec::new()
+        };
         let deletion = if show_current
             && saved.state == "approved"
             && adapter.permanent_deletion(case.key).is_some()
@@ -347,6 +360,7 @@ impl Engine {
             label: facts.label,
             summary,
             page_facts,
+            page_sections,
             deletion,
             request: saved,
             events,
