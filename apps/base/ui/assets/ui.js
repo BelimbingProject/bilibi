@@ -1,6 +1,6 @@
 // Browser half of the shared feedback, dialog and tab-strip components
 // (templates/feedback.html, dialog.html, tabs.html): the Modal,
-// TabStrip, FlashAutoDismiss and connection-banner hooks in plain DOM, joined
+// TabStrip, ScrollMore, FlashAutoDismiss and connection-banner hooks in plain DOM, joined
 // to the page by two small contracts:
 //
 //   * A component names its controller with data-hook="Name". This file mounts
@@ -852,6 +852,51 @@
     },
     updated() { this.apply(); },
     destroyed() { this.el.removeEventListener('click', this.onClick); },
+  };
+
+  // ---- ScrollMore --------------------------------------------------------
+  // Shows a hint over a bounded scroll box while more content sits below its
+  // visible edge, so a list that cuts a row never hides the rest silently.
+  // The hint overlays the list and takes no height, so showing it cannot
+  // change the scroll size it measures.
+  hooks.ScrollMore = {
+    mounted() {
+      this.onScroll = () => this.sync();
+      this.resize = new ResizeObserver(() => this.sync());
+      this.bind();
+      this.sync();
+    },
+
+    updated() {
+      this.bind();
+      this.sync();
+    },
+
+    destroyed() {
+      if (this.list) this.list.removeEventListener('scroll', this.onScroll);
+      if (this.resize) this.resize.disconnect();
+    },
+
+    bind() {
+      const list = this.el.querySelector('[data-scroll-more]');
+      if (list === this.list) return;
+      if (this.list) {
+        this.list.removeEventListener('scroll', this.onScroll);
+        this.resize?.unobserve(this.list);
+      }
+      this.list = list;
+      if (this.list) {
+        this.list.addEventListener('scroll', this.onScroll, {passive: true});
+        this.resize?.observe(this.list);
+      }
+    },
+
+    sync() {
+      const hint = this.el.querySelector('[data-scroll-more-hint]');
+      if (!this.list || !hint) return;
+      const more = this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight > 1;
+      if (hint.hidden !== !more) hint.hidden = !more;
+    },
   };
 
   // ---- Hook lifecycle ------------------------------------------------------

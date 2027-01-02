@@ -13,21 +13,75 @@ use bilibi_ui::{flex_table::Instant, Tab, Tabs};
 const RECENT: i64 = 5;
 
 struct BellGroup {
-    see_all_label: &'static str,
+    see_all_label: String,
     heading: String,
     rows: Vec<BellRow>,
     see_all: Option<String>,
 }
 
 struct BellRow {
-    title: String,
+    title: Vec<TitlePart>,
     url: String,
     overdue: bool,
     due: Option<Instant>,
 }
 
+struct TitlePart {
+    text: String,
+    whole: bool,
+}
+
+/// Splits a title into runs so a hyphenated code ("PAPER-CORE-76") stays on
+/// one line instead of breaking after a hyphen.
+fn title_parts(title: &str) -> Vec<TitlePart> {
+    let mut parts: Vec<TitlePart> = Vec::new();
+    let mut chars = title.char_indices().peekable();
+    while let Some(&(start, first)) = chars.peek() {
+        let whitespace = first.is_whitespace();
+        let mut end = start;
+        while let Some(&(index, ch)) = chars.peek() {
+            if ch.is_whitespace() != whitespace {
+                break;
+            }
+            chars.next();
+            end = index + ch.len_utf8();
+        }
+        let text = &title[start..end];
+        let whole = !whitespace && is_code(text);
+        if let Some(last) = parts.last_mut() {
+            if last.whole == whole {
+                last.text.push_str(text);
+                continue;
+            }
+        }
+        parts.push(TitlePart {
+            text: text.to_owned(),
+            whole,
+        });
+    }
+    parts
+}
+
+fn is_code(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    (0..bytes.len()).any(|index| {
+        bytes[index] == b'-'
+            && bytes[..index]
+                .iter()
+                .any(|byte| byte.is_ascii_alphanumeric())
+            && bytes[index + 1..]
+                .iter()
+                .any(|byte| byte.is_ascii_alphanumeric())
+    })
+}
+
 impl BellGroup {
     fn new(list: TodoList, now: jiff::Timestamp, display: &DisplayContext) -> Result<Self> {
+        let see_all_label = if list.key == "base.agent_api.reviews" {
+            "See all AI reviews".to_owned()
+        } else {
+            format!("See all {}", list.label)
+        };
         let mut heading = format!(
             "{} {}{}",
             list.label,
@@ -64,18 +118,14 @@ impl BellGroup {
                         .or_else(|| (list.key == "base.agent_api.reviews").then_some(item.since))
                         .map(|due| super::instant(display, due.into()))
                         .transpose()?,
-                    title,
+                    title: title_parts(&title),
                     url: item.url,
                     overdue: item.due_at.is_some_and(|d| d <= now),
                 })
             })
             .collect::<Result<_>>()?;
         Ok(Self {
-            see_all_label: if list.key == "base.agent_api.reviews" {
-                "See all AI reviews"
-            } else {
-                "See all"
-            },
+            see_all_label,
             heading,
             rows,
             see_all,
