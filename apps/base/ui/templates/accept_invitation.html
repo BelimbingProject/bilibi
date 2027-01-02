@@ -9,6 +9,6 @@
 {% if !form_error.is_empty() %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error, id="invitation-form-error") %}{{ form_error }}{% endcall %}{% endif %}
 <form id="invitation-form" method="post" class="flex flex-col">
 {% if new_sign_in %}{{ name }}{{ password }}{{ password_confirmation }}{% endif %}
-{% if new_sign_in %}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="invitation-submit", class="mt-1 w-full", button_type="submit", working="Joining…") %}Join workspace{% endcall %}{% else %}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="invitation-submit", class="w-full", button_type="submit", working="Joining…") %}Join workspace{% endcall %}{% endif %}
+{% if new_sign_in %}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="invitation-submit", class="mt-1 w-full", button_type="submit", working="Joining…") %}Join company{% endcall %}{% else %}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="invitation-submit", class="w-full", button_type="submit", working="Joining…") %}Join company{% endcall %}{% endif %}
 </form>
 </div>

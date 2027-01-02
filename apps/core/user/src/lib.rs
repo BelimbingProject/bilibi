@@ -246,7 +246,7 @@ pub enum CredentialError {
     CompanyArchived,
     /// Sign-in: the credential is right, but the account's tenant or Person no
     /// longer stands, or a customer's business affiliation no longer stands.
-    #[error("This account is not attached to an active workspace.")]
+    #[error("This account is not attached to an active company.")]
     WorkspaceUnavailable,
     /// Sign-in: the password is right, but the company requires company sign-in for this account.
     #[error(
