@@ -303,7 +303,7 @@ def changed_files(base):
 # keeps one pull request from taking most of the shared runners. Keep
 # JOB_SECONDS times the CI parallel count at 900, so the job count does not
 # change when the parallel count does.
-JOB_SECONDS = 225
+JOB_SECONDS = 150
 MAX_JOBS = 6
 # `reports` proves eight oversight children overlap under 2.1s: each child's
 # audit insert sleeps 0.3s and the default concurrency is 4, so the bound is

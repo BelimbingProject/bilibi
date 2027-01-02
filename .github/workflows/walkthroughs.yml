@@ -21,7 +21,7 @@
 #   2.1s overlap bound is not queued behind a long neighbour (docs/runtime-parity.md).
 # - Build once: see "Walkthroughs in CI" in docs/runtime-parity.md.
 # - Run: each job runs its walkthroughs with scripts/run-walkthroughs.sh, the
-#   same thing a person runs locally, four at once (WALKTHROUGH_PARALLEL).
+#   same thing a person runs locally, six at once (WALKTHROUGH_PARALLEL).
 #
 # Known failures: a KNOWN_FAILURES walkthrough still runs; when it fails it is
 # reported with a warning and does not fail the job. A listed one that passes
@@ -84,7 +84,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   # The selection sizes the jobs by it, and the walkthrough jobs run that many.
-  WALKTHROUGH_PARALLEL: ${{ inputs.parallel || '4' }}
+  WALKTHROUGH_PARALLEL: ${{ inputs.parallel || '6' }}
 
 jobs:
   decide:
