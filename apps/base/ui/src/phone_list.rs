@@ -524,20 +524,79 @@ impl<'a> FlexTable<'a> {
         })
     }
 
+    /// The shown non-actions column that owns a phone card's tap: the lowest-rank
+    /// cell that opens the row's own record, or, when none does, the lowest-rank
+    /// cell with a linked related-record pill.
+    pub fn phone_card_primary(&self, row: &FlexRow, columns: &[PhoneColumn]) -> Option<usize> {
+        if self.phone_table || columns.is_empty() {
+            return None;
+        }
+        let own = self
+            .columns
+            .iter()
+            .zip(columns)
+            .enumerate()
+            .filter(|(_, (column, at))| {
+                matches!(at.role, Some(role) if !role.is_actions())
+                    && row
+                        .slots
+                        .get(&column.id)
+                        .is_some_and(|slot| opens_own_record(slot.as_str()))
+            })
+            .min_by_key(|(index, (_, at))| (at.rank, *index))
+            .map(|(index, _)| index);
+        own.or_else(|| {
+            self.columns
+                .iter()
+                .zip(columns)
+                .enumerate()
+                .filter(|(_, (column, at))| {
+                    matches!(at.role, Some(role) if !role.is_actions())
+                        && row
+                            .slots
+                            .get(&column.id)
+                            .is_some_and(|slot| has_linked_pill(slot.as_str()))
+                })
+                .min_by_key(|(index, (_, at))| (at.rank, *index))
+                .map(|(index, _)| index)
+        })
+    }
+
     /// What a cell's own markup asks of the phone layout: `link` when a phone
     /// table's cell opens its record; on a card, `parts` when the cell gives
-    /// its pieces places of their own and `pill` when it holds a
-    /// related-record pill that opens its record.
+    /// its pieces places of their own, `pill` when it holds a related-record
+    /// pill that opens its record, and `confined` when another cell owns the
+    /// card's tap so this cell's link or pill stays inside its own cell.
     pub fn phone_slot(&self, slot: &Html) -> Option<&'static str> {
+        self.phone_cell_slot(slot, None, 0, None)
+    }
+
+    /// Like [`Self::phone_slot`], for a body cell that may yield the card tap
+    /// to another column (`primary != Some(index)`).
+    pub fn phone_cell_slot(
+        &self,
+        slot: &Html,
+        primary: Option<usize>,
+        index: usize,
+        at: Option<&PhoneColumn>,
+    ) -> Option<&'static str> {
         let html = slot.as_str();
         if self.phone_table {
             return cell_opens_record(html).then_some("link");
         }
-        match (has_connection_status(html), has_linked_pill(html)) {
-            (true, true) => Some("parts pill"),
-            (true, false) => Some("parts"),
-            (false, true) => Some("pill"),
-            (false, false) => None,
+        let is_card_cell = at.is_some_and(|col| col.role.is_some_and(|r| !r.is_actions()));
+        let parts = has_connection_status(html);
+        let pill = has_linked_pill(html);
+        let confined = is_card_cell && primary != Some(index) && (pill || opens_own_record(html));
+        match (parts, pill, confined) {
+            (true, true, true) => Some("parts pill confined"),
+            (true, true, false) => Some("parts pill"),
+            (true, false, true) => Some("parts confined"),
+            (true, false, false) => Some("parts"),
+            (false, true, true) => Some("pill confined"),
+            (false, true, false) => Some("pill"),
+            (false, false, true) => Some("confined"),
+            (false, false, false) => None,
         }
     }
 

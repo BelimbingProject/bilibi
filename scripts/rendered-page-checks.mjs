@@ -209,16 +209,17 @@ function measurePage() {
     }
   }
 
-  // A phone card that links to its own record taps as it, on its padding and its own link,
-  // and a related-record pill on it opens only the related record. A card whose one link is
-  // a pill taps as the pill.
+  // A phone card taps as its primary link, on its padding and every plain cell,
+  // and any secondary record link or related-record pill taps only inside its
+  // own cell. A card whose one link is a pill taps as that pill.
   if (narrow) {
     const cardRows = '.flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="card"]';
     for (const row of [...root.querySelectorAll(cardRows)].filter(shown)) {
       const links = [...row.querySelectorAll('td:not([data-phone-role="actions"]) :is(a[data-record-link], [data-record-select])')].filter(shown);
-      const pills = links.filter(el => el.closest('[data-related-record]'));
-      const own = links.filter(el => !pills.includes(el));
-      if (!pills.length) continue;
+      if (links.length < 2 && !links.some(el => el.closest('[data-related-record]'))) continue;
+      const confined = links.filter(el => el.closest('td[data-phone-slot~="confined"]'));
+      const primary = links.filter(el => !confined.includes(el));
+      if (!primary.length) continue;
       row.scrollIntoView({block: 'center', inline: 'nearest'});
       const opened = (x, y) => {
         const hit = document.elementFromPoint(x, y);
@@ -231,30 +232,24 @@ function measurePage() {
         add('card-tap', `${row.id || 'card'}: a tap on ${what} opens ${gotName}, not ${wanted.map(nameOf).join(' or ')}`);
       };
       const r = row.getBoundingClientRect();
-      const card = own.length ? own : pills;
-      expect('the card', r.left + 3, r.top + 3, card);
-      for (const link of own) {
+      expect('the card', r.left + 3, r.top + 3, primary);
+      for (const link of links) {
         const lr = link.getBoundingClientRect();
         expect(nameOf(link), lr.left + lr.width / 2, lr.top + lr.height / 2, [link]);
-      }
-      for (const pill of pills) {
-        const pr = pill.getBoundingClientRect();
-        const x = pr.left + pr.width / 2;
-        expect(`the ${nameOf(pill)} pill`, x, pr.top + pr.height / 2, own.length ? [pill] : pills);
-        // A pill's cell is its tap area on a card that opens its own record.
-        const cell = own.length && pill.closest('td[data-phone-slot~="pill"]');
+        const cell = confined.includes(link) && link.closest('td[data-phone-slot~="confined"]');
         if (cell) {
           const cr = cell.getBoundingClientRect();
-          expect(`the top of the ${nameOf(pill)} pill's cell`, x, cr.top + 2, [pill]);
-          expect(`the bottom of the ${nameOf(pill)} pill's cell`, x, cr.bottom - 2, [pill]);
+          const x = lr.left + lr.width / 2;
+          expect(`the top of ${nameOf(link)}'s cell`, x, cr.top + 2, [link]);
+          expect(`the bottom of ${nameOf(link)}'s cell`, x, cr.bottom - 2, [link]);
         }
       }
       // Every other cell with nothing of its own to press taps as the card.
       for (const td of [...row.querySelectorAll(':scope > td:is([data-phone-role="name"], [data-phone-role="field"], [data-phone-role="status"])')].filter(shown)) {
-        if (pills.some(pill => td.contains(pill))) continue;
+        if (links.some(link => td.contains(link))) continue;
         if ([...td.querySelectorAll('a[href], button, input, select, textarea, form')].some(el => !links.includes(el))) continue;
         const tr = td.getBoundingClientRect();
-        expect(`the ${td.dataset.phoneLabel || td.dataset.phoneRole} cell`, tr.left + Math.min(tr.width / 2, 8), tr.top + tr.height / 2, card);
+        expect(`the ${td.dataset.phoneLabel || td.dataset.phoneRole} cell`, tr.left + Math.min(tr.width / 2, 8), tr.top + tr.height / 2, primary);
       }
     }
   }
@@ -303,11 +298,11 @@ function measurePage() {
   for (const el of controls) {
     const min = minimum(el);
     if (!min) continue;
-    const cardLink = el.matches('.flex-table [data-viewport] > table > tbody > tr:not([data-phone-row~="opens"]) > td [data-related-record] a[data-record-link]')
+    const cardLink = el.matches('.flex-table [data-viewport] > table > tbody > tr > td:not([data-phone-slot~="confined"]) [data-related-record] a[data-record-link]')
       && getComputedStyle(el, '::after').position === 'absolute';
     const factTrigger = el.matches('[data-fact] > dd > [data-hook^="Inline"] [data-role="trigger"]')
       && getComputedStyle(el, '::before').position === 'absolute';
-    const fieldLink = el.matches('.flex-table [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td[data-phone-slot~="pill"] [data-related-record] a[data-record-link]')
+    const fieldLink = el.matches('.flex-table [data-viewport] > table > tbody > tr > td[data-phone-slot~="confined"] [data-related-record] a[data-record-link]')
       && getComputedStyle(el, '::after').position === 'absolute';
     const target = cardLink ? (el.closest('tr') || el) : fieldLink ? el.closest('td') : factTrigger ? (el.closest('[data-fact]') || el) : el;
     const r = target.getBoundingClientRect();

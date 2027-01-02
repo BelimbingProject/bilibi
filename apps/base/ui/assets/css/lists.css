@@ -306,32 +306,32 @@
     inset: 0;
   }
 
-  /* A card that links to its own record (`opens`) taps as that record, so a
-   * related-record pill keeps its link's ::after inside the pill and above the
-   * card's: only a tap on the pill opens the other record. A card whose one
-   * link is the pill still taps as the pill. */
+  /* A card taps as its primary cell (`primary` in phone_list.rs). Any
+   * secondary record link or related-record pill (`confined`, written by the
+   * server) keeps its ::after inside its own 44 px cell and above the card's:
+   * it never covers the card's primary link or another pill. A card whose one
+   * link is a pill keeps that pill un-confined so the whole card taps as it. */
   .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td [data-related-record] {
     position: relative;
     z-index: 1;
   }
 
-  /* There a pill in a field or in the status place taps as its whole cell
-   * (`pill`, written by the server), at least 44 px tall (DESIGN.md): the chip
-   * keeps its size and its tap area never covers the card's name or other
-   * fields. Beside the name the cell takes the name's line, which a coarse
-   * pointer already makes 44 px tall. */
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td:is([data-phone-role="field"], [data-phone-role="status"])[data-phone-slot~="pill"] {
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr > td:is([data-phone-role="name"], [data-phone-role="field"], [data-phone-role="status"])[data-phone-slot~="confined"] {
     position: relative;
     z-index: 1;
     min-height: 2.75rem;
     align-items: center;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td[data-phone-role="status"][data-phone-slot~="pill"] {
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr > td[data-phone-role="name"][data-phone-slot~="confined"] {
+    display: flex;
+  }
+
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr > td[data-phone-role="status"][data-phone-slot~="confined"] {
     align-self: stretch;
   }
 
-  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr[data-phone-row~="opens"] > td:is([data-phone-role="field"], [data-phone-role="status"])[data-phone-slot~="pill"] [data-related-record] {
+  .flex-table:not([data-phone-table]) [data-viewport] > table > tbody > tr > td[data-phone-slot~="confined"] [data-related-record] {
     position: static;
   }
 
