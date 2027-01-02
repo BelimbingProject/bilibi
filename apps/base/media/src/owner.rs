@@ -6,7 +6,7 @@
 use crate::{Error, Result};
 use bilibi_module_registry::{Catalog, Consumer, Entry, Module, RegistryError};
 use bilibi_personal_data::People;
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofClient, ProofFuture, ReadClient, Scope};
 use std::collections::BTreeMap;
 
 pub const SUBJECTS: &str = "base/media.subjects";
@@ -21,6 +21,16 @@ pub enum SubjectAction {
     Inspect,
     Discard,
 }
+/// One attachment Media asks a subject owner to authorize: the subject it is
+/// bound to and the attachment's public ID, both read from rows in the
+/// caller's tenant.
+#[derive(Clone, Copy, Debug)]
+pub struct AttachmentCheck<'a> {
+    pub subject_type: &'a str,
+    pub subject_id: &'a str,
+    pub public_id: &'a str,
+}
+
 /// Implement on the owner's own type. Return `Ok` only for a live subject this
 /// scope may perform `action` on; the owner checks its own capability. IDs are
 /// requests, never proof, and an unknown subject has no access.
@@ -46,6 +56,37 @@ pub trait SubjectOwner: Send + Sync {
         _attachment_public_id: &'a str,
     ) -> ProofFuture<'a, ()> {
         self.authorize(client, scope, action, subject_id)
+    }
+
+    /// Authorize a batch of attachments and return one result per input in
+    /// order. Media supplies only rows from the caller's tenant. The default
+    /// asks [`SubjectOwner::authorize_attachment`] for each; owners can
+    /// override it to check the batch in fewer database round trips while
+    /// keeping every per-file rule and error.
+    fn authorize_attachments<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        action: SubjectAction,
+        attachments: &'a [AttachmentCheck<'a>],
+    ) -> ProofFuture<'a, Vec<Result<()>>> {
+        Box::pin(async move {
+            let mut results = Vec::with_capacity(attachments.len());
+            for attachment in attachments {
+                results.push(
+                    self.authorize_attachment(
+                        client,
+                        scope,
+                        action,
+                        attachment.subject_id,
+                        attachment.public_id,
+                    )
+                    .await
+                    .map_err(Error::from),
+                );
+            }
+            Ok(results)
+        })
     }
 
     /// Whether `subject_id`, one of this owner's subjects that is not a person
@@ -180,6 +221,64 @@ impl Subjects {
             .authorize_attachment(client, scope, action, subject_id, attachment_public_id)
             .await?;
         Ok(())
+    }
+
+    pub(crate) async fn authorize_attachments(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        action: SubjectAction,
+        attachments: &[AttachmentCheck<'_>],
+    ) -> Result<Vec<Result<()>>> {
+        let mut results: Vec<Result<()>> = Vec::with_capacity(attachments.len());
+        results.resize_with(attachments.len(), || Ok(()));
+        let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+        for (index, attachment) in attachments.iter().enumerate() {
+            if let Err(error) = self.owner(attachment.subject_type, attachment.subject_id) {
+                results[index] = Err(error);
+                continue;
+            }
+            if let Some(group) = groups
+                .iter_mut()
+                .find(|(kind, _)| *kind == attachment.subject_type)
+            {
+                group.1.push(index);
+            } else {
+                groups.push((attachment.subject_type, vec![index]));
+            }
+        }
+        for (kind, indexes) in groups {
+            let Some(owner) = self.owners.get(kind).copied() else {
+                continue;
+            };
+            let group: Vec<AttachmentCheck<'_>> =
+                indexes.iter().map(|&index| attachments[index]).collect();
+            match owner
+                .authorize_attachments(client, scope, action, &group)
+                .await
+            {
+                Ok(answers) if answers.len() == indexes.len() => {
+                    for (index, answer) in indexes.into_iter().zip(answers) {
+                        results[index] = answer;
+                    }
+                }
+                _ => {
+                    for index in indexes {
+                        results[index] = owner
+                            .authorize_attachment(
+                                client,
+                                scope,
+                                action,
+                                attachments[index].subject_id,
+                                attachments[index].public_id,
+                            )
+                            .await
+                            .map_err(Error::from);
+                    }
+                }
+            }
+        }
+        Ok(results)
     }
 
     fn owner(&self, key: &str, subject_id: &str) -> Result<&'static dyn SubjectOwner> {

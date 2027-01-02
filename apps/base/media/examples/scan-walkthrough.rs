@@ -520,14 +520,19 @@ async fn no_scanner(
         .await
         .map_err(internal)?;
     println!("stored: {}", note.scan_state.as_str());
-    assert_eq!(
-        media
-            .inspect_readable_attachment(client, &manager, &note.public_id)
-            .await
-            .map_err(internal)?
-            .scan_state,
-        ScanState::Unscanned
-    );
+    let single = media
+        .inspect_readable_attachment(client, &manager, &note.public_id)
+        .await
+        .map_err(internal)?;
+    assert_eq!(single.scan_state, ScanState::Unscanned);
+    let batch = media
+        .inspect_readable_attachments(client, &manager, &[&note.public_id])
+        .await;
+    assert_eq!(batch.len(), 1);
+    assert!(matches!(
+        &batch[0],
+        Ok(file) if file.public_id == single.public_id && file.scan_state == single.scan_state
+    ));
     show(
         "download unscanned",
         media
@@ -543,7 +548,16 @@ async fn no_scanner(
             .await,
         Err(bilibi_media::Error::NotScanned)
     ));
-    println!("  ok: inspection refuses an earlier unscanned attachment under required scanning");
+    let batch = media
+        .inspect_readable_attachments(client, &manager, &[&note.public_id])
+        .await;
+    assert!(matches!(
+        batch.as_slice(),
+        [Err(bilibi_media::Error::NotScanned)]
+    ));
+    println!(
+        "  ok: single and batch inspection refuse an earlier unscanned attachment under required scanning"
+    );
     show(
         "upload",
         media
@@ -691,6 +705,16 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
         )
         .await
         .map_err(internal)?;
+    let foreign = media
+        .upload_attachment(
+            db,
+            &other,
+            ticket("9"),
+            upload("foreign.txt", b"Another tenant's file.\n"),
+            Rules::default(),
+        )
+        .await
+        .map_err(internal)?;
     println!(
         "receipt.txt {} | invoice.txt {} | logo.png {}",
         clean.scan_state.as_str(),
@@ -780,6 +804,15 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
             bilibi_database::Error::Forbidden
         ))
     ));
+    let refused_batch = media
+        .inspect_readable_attachments(client, &manager, &[&clean.public_id, &infected.public_id])
+        .await;
+    assert!(refused_batch.iter().all(|result| matches!(
+        result,
+        Err(bilibi_media::Error::Database(
+            bilibi_database::Error::Forbidden
+        ))
+    )));
     client
         .execute(
             "UPDATE walkthrough_tickets SET denied=array_remove(denied,'inspect') WHERE tenant_id=1 AND id='1'",
@@ -794,7 +827,35 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
             .scan_state,
         ScanState::Clean
     );
-    println!("owner-scoped inspection follows clean/infected verdicts and live owner refusal");
+    let batch = media
+        .inspect_readable_attachments(
+            client,
+            &manager,
+            &[
+                &clean.public_id,
+                &infected.public_id,
+                &foreign.public_id,
+                "NOT-A-REAL-PUBLIC-ID",
+                "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            ],
+        )
+        .await;
+    assert_eq!(batch.len(), 5);
+    assert!(matches!(&batch[0], Ok(file) if file.public_id == clean.public_id));
+    assert!(matches!(&batch[1], Err(bilibi_media::Error::Quarantined)));
+    assert!(matches!(&batch[2], Err(bilibi_media::Error::NotFound)));
+    assert!(matches!(&batch[3], Err(bilibi_media::Error::NotFound)));
+    assert!(matches!(&batch[4], Err(bilibi_media::Error::NotFound)));
+    let foreign_batch = media
+        .inspect_readable_attachments(client, &other, &[&clean.public_id, &foreign.public_id])
+        .await;
+    assert!(matches!(
+        foreign_batch.as_slice(),
+        [Err(bilibi_media::Error::NotFound), _]
+    ));
+    println!(
+        "owner-scoped inspection follows clean/infected verdicts and live owner refusal; batch inspection keeps tenant isolation and per-file answers"
+    );
     show(
         "download receipt.txt",
         media

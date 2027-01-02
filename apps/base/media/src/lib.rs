@@ -38,7 +38,7 @@ pub use images::{
     RulesFuture, IMAGE_DESTINATIONS, MAX_IMAGE_BYTES_PER_TENANT, MAX_IMAGE_BYTES_PER_UPLOADER,
     MAX_STAGED_PER_TENANT, MAX_STAGED_PER_UPLOADER, STAGED_IMAGE_TTL,
 };
-pub use owner::{Subject, SubjectAction, SubjectOwner, Subjects, SUBJECTS};
+pub use owner::{AttachmentCheck, Subject, SubjectAction, SubjectOwner, Subjects, SUBJECTS};
 pub use quarantine::{
     QuarantinePage, QuarantineQuery, QuarantinedFile, ScanCounts, LIST_CAP as QUARANTINE_LIST_CAP,
     MANAGE as QUARANTINE_MANAGE, PATH as QUARANTINE_PATH, VIEW as QUARANTINE_VIEW,
