@@ -688,6 +688,37 @@ Leave out what the case does not use. These defaults refuse:
 - **`approval_blocked`** says why this person cannot give the approval although they may decide it, for example because the work it starts could not finish as them. Its `ApprovalBlock` holds one sentence for the reason, the next step in a few words, and the page to take it on when this person can use it. It is asked only for the final vote, the one that approves the request: an earlier step or seat is never blocked. For that vote the approval page shows it in place of Approve, the decision is refused with it before a phrase or 2FA code is checked, and they can still reject. By default nothing stands in the way.
 - **`deletion_progress`** says where that deletion stands once it is approved: started, finished or stopped, in one short line that also says where to see more. Read it from your own record. Without it the page says only "Approved".
 - **`approval_page_facts`** adds facts after the summary on the approval page only. Agent reads, decision previews and stored reviews do not carry them, so put free personal text here rather than in the summary. By default there are none.
+- **`approval_page_sections`** adds labelled facts and small tables after `approval_page_facts`, in order, on the approval page only. A table (`ApprovalPageSection::Table(ApprovalTable { label, columns, rows })`) compares offers, lines or amounts. Each column is `ApprovalTableColumn::text(label)` or `ApprovalTableColumn::figure(label)`: figure columns are right-aligned with tabular numerals on the desktop table, and on a phone every row stacks as labelled values with the column label above each value. A table must have at least one column and one row, and every row must have one value per column; a malformed table refuses the page with `Invalid`. Return only values the viewer may see: the adapter's `inspect` and `authorize_company` read that admitted the page is the only permission check, exactly as for the summary and `approval_page_facts`. Agent reads, decision previews and stored reviews do not carry these sections. By default there are none.
+
+  ```rust
+  fn approval_page_sections<'a>(
+      &'a self,
+      sql: &'a Transaction<'_>,
+      scope: &'a Scope,
+      subject: &'a Subject,
+  ) -> OwnerFuture<'a, Vec<ApprovalPageSection>> {
+      Box::pin(async move {
+          Ok(vec![
+              ApprovalPageSection::Fact(ApprovalSummary {
+                  label: "Customer".into(),
+                  value: "Example Sdn Bhd".into(),
+              }),
+              ApprovalPageSection::Table(ApprovalTable {
+                  label: "Offers".into(),
+                  columns: vec![
+                      ApprovalTableColumn::text("Offer"),
+                      ApprovalTableColumn::figure("Amount"),
+                      ApprovalTableColumn::text("Lead time"),
+                  ],
+                  rows: vec![
+                      vec!["A".into(), "12500.00 MYR".into(), "5 working days".into()],
+                      vec!["B".into(), "11900.00 MYR".into(), "8 working days".into()],
+                  ],
+              }),
+          ])
+      })
+  }
+  ```
 - **The approval page** is headed by the subject's `label` and, while the request waits, says next to the decision buttons how many approvals it needs.
 - **`ApprovalPolicy::one_seat`** builds a `default_policy` with one step and one approver, who is never the person that prepared the record.
 
@@ -832,6 +863,8 @@ To check revision fencing, submit a request, change its reference fact `revision
 The reference adds no real owner. Its facts and failure controls live in `workflow_reference_approval_facts`; use them only in the disposable database. Run `apps/web/examples/w7-workflow-reference.rs` at a private `BIND_ADDR` and matching `APP_ORIGIN` to exercise the shared pages in a browser — including starting signed out, following the exact `/workflow/approvals/{id}` link from the development mailbox, signing in to land directly on the request, changing the email preference on `/workflow/approvals`, and deciding the request.
 
 ### Upgrade notes for agents
+
+`ApprovalAdapter` gains `approval_page_sections`, which defaults to none. Existing owners need no change. A module that returns a table supplies `ApprovalPageSection::Table(ApprovalTable { .. })`; every value must already be permitted for the viewer.
 
 A job acting for a named user can now read the company’s submission rule with `optional_approval_submission_policy_on` or `approval_submission_policy_on`. No caller changes are required. Keep the owner’s submission checks and finish directly only when the optional lookup returns `None`. A published rule still requires a person to submit. Jobs cannot approve, reject or recall a request.
 

@@ -83,6 +83,63 @@ pub struct ApprovalSummary {
     pub label: String,
     pub value: String,
 }
+/// One block shown after the summary on the approval page: a labelled fact or
+/// a small table.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalPageSection {
+    Fact(ApprovalSummary),
+    Table(ApprovalTable),
+}
+/// A column heading on an approval page table, and whether it holds figures.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ApprovalTableColumn {
+    /// The heading shown above the column.
+    pub label: String,
+    /// True for figures such as amounts and counts: right-aligned with tabular
+    /// numerals on the desktop table.
+    pub figure: bool,
+}
+impl ApprovalTableColumn {
+    /// A text column.
+    pub fn text(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            figure: false,
+        }
+    }
+    /// A figure column: amounts, counts and other numbers.
+    pub fn figure(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            figure: true,
+        }
+    }
+}
+/// A small table on the approval page: labelled columns and one text per
+/// cell, for comparing offers, lines or amounts. Return only values the reader
+/// may see, as with [`ApprovalSummary`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ApprovalTable {
+    /// A short caption naming what the table compares.
+    pub label: String,
+    /// The column headings, left to right.
+    pub columns: Vec<ApprovalTableColumn>,
+    /// One row per record, with one value for every column.
+    pub rows: Vec<Vec<String>>,
+}
+impl ApprovalTable {
+    /// Refuses an empty table or a row that does not match the columns.
+    pub fn validate(&self) -> Result<()> {
+        if self.columns.is_empty()
+            || self.rows.is_empty()
+            || self.rows.iter().any(|row| row.len() != self.columns.len())
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub enum ApprovalAccess {
     Read,
@@ -209,6 +266,19 @@ pub trait ApprovalAdapter: Send + Sync {
         _scope: &'a Scope,
         _subject: &'a Subject,
     ) -> OwnerFuture<'a, Vec<ApprovalSummary>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Blocks shown after the summary and [`Self::approval_page_facts`] on the
+    /// approval page only: labelled facts and small tables, in order. Agent
+    /// reads, decision previews and stored reviews do not carry them. Return
+    /// only values this viewer may see. By default there are none.
+    fn approval_page_sections<'a>(
+        &'a self,
+        _sql: &'a Transaction<'_>,
+        _scope: &'a Scope,
+        _subject: &'a Subject,
+    ) -> OwnerFuture<'a, Vec<ApprovalPageSection>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 

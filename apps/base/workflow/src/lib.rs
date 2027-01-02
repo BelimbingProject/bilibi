@@ -27,8 +27,9 @@ mod seeds;
 mod web;
 pub use approval::{
     candidate_scope, ApprovalAccess, ApprovalAdapter, ApprovalBlock, ApprovalCase,
-    ApprovalDecisionAction, ApprovalIdentities, ApprovalOutcome, ApprovalSubject, ApprovalSummary,
-    ApprovalVote, DeletionName, DeletionProgress,
+    ApprovalDecisionAction, ApprovalIdentities, ApprovalOutcome, ApprovalPageSection,
+    ApprovalSubject, ApprovalSummary, ApprovalTable, ApprovalTableColumn, ApprovalVote,
+    DeletionName, DeletionProgress,
 };
 pub use approval_contract::{
     approval_decision_schema, approval_delegation_schema, approval_policy_schema,
