@@ -398,12 +398,37 @@ impl Schedule {
             .map(|row| (row.get("key"), row))
             .collect();
         let denied = self.denied(client, scope.tenant(), &keys).await?;
-        let mut waiting = BTreeMap::new();
+        // A task needs a decision only while its switch is off or absent, and
+        // that decision asks whether every keep period it deletes by is saved.
+        // Read the choices and saved periods once for all the tasks.
+        let mut undecided = Vec::new();
+        let mut periods: Vec<&str> = Vec::new();
         for item in self.definitions.values() {
-            if let Some(decision) = item.decision.filter(|_| keys.contains(&item.key)) {
-                if !self.decided(client, item.key, decision_tenant).await? {
-                    waiting.insert(item.key, decision.deletes);
+            let Some(decision) = item.decision.filter(|_| keys.contains(&item.key)) else {
+                continue;
+            };
+            if choices.get(item.key) == Some(&true) {
+                continue;
+            }
+            for &period in decision.periods {
+                if !periods.contains(&period) {
+                    periods.push(period);
                 }
+            }
+            undecided.push((item.key, decision.deletes, decision.periods));
+        }
+        let saved: BTreeMap<&str, bool> = periods
+            .iter()
+            .copied()
+            .zip(bilibi_settings::saved_many(client, &periods, decision_tenant).await?)
+            .collect();
+        let mut waiting = BTreeMap::new();
+        for (key, deletes, needed) in undecided {
+            if !needed
+                .iter()
+                .all(|period| saved.get(period).copied().unwrap_or(false))
+            {
+                waiting.insert(key, deletes);
             }
         }
         self.definitions
