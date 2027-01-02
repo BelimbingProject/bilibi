@@ -35,10 +35,11 @@ use bilibi_database::{Error, Result};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 pub use effective::{
     companies_holding_any, companies_reaching, effective_capabilities,
-    effective_capabilities_in_company, effective_capabilities_of, effective_grants,
-    effective_grants_in_company, effective_system, has_effective_role, holder_page, holders,
-    holds_any_in_companies, holds_everything_of, holds_owner_authority, keys_held_in_companies,
-    keys_reaching, reaches_any_in_companies, role_page, system_default, Effective, RoleChoice,
+    effective_capabilities_in_company, effective_capabilities_in_company_many,
+    effective_capabilities_of, effective_grants, effective_grants_in_company, effective_system,
+    has_effective_role, holder_page, holders, holds_any_in_companies, holds_everything_of,
+    holds_owner_authority, keys_held_in_companies, keys_reaching, reaches_any_in_companies,
+    role_page, system_default, Effective, RoleChoice,
 };
 use judge::{intersection, judge, Judged, GROUP_ROLE};
 pub use reach::{reach_admits, reach_proof, Reach, TEAM_SOURCE};
@@ -282,18 +283,30 @@ async fn judge_now(
     key: &str,
     company: Option<i64>,
 ) -> Result<Judged> {
+    if let Some(operator) = scope.setup_operator() {
+        return setup::judgement(client, scope, operator, key).await;
+    }
+    let facts = account::facts(client, scope, scope.user(), key, company).await?;
+    judge_from_facts(client, scope, key, company, facts).await
+}
+
+/// The rules after the account's facts are read, shared by one decision and a
+/// batch.
+async fn judge_from_facts(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    key: &str,
+    company: Option<i64>,
+    facts: account::Facts,
+) -> Result<Judged> {
     let denied = |reason| Judged {
         decision: Decision::deny(reason),
         via: None,
         reach: Reach::All,
     };
-    if let Some(operator) = scope.setup_operator() {
-        return setup::judgement(client, scope, operator, key).await;
-    }
     Ok(match vocabulary()?.capabilities.get(key) {
         None => denied("denied_unknown_capability"),
         Some(cap) => {
-            let facts = account::facts(client, scope, scope.user(), key, company).await?;
             if !facts.live {
                 denied("denied_invalid_actor_context")
             } else if !cap.definition.admits(scope.actor().kind()) {
@@ -376,6 +389,54 @@ pub async fn authorize_company_proof(
     let (decision, via) = user_decision_proof(client, scope, key, Some(company), true).await?;
     answers::log(client, scope, key, Some(company), decision, via).await?;
     decision.require()
+}
+/// [`authorize_company_proof`] for a list of already authenticated scopes, in
+/// order. Reads every account's grants in one statement and logs each
+/// decision; a refusal for one account never hides another account's answer.
+pub async fn authorize_company_proofs(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scopes: &[Scope],
+    company: i64,
+    key: &str,
+) -> Result<Vec<Result<()>>> {
+    if company <= 0 {
+        return Err(Error::Invalid);
+    }
+    if key.is_empty() || key.len() > 200 {
+        return Err(Error::Invalid);
+    }
+    if scopes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tenant = scopes[0].tenant();
+    let special = scopes.iter().any(|scope| {
+        scope.tenant() != tenant
+            || scope.principal().is_some()
+            || scope.setup_operator().is_some()
+            || scope.impersonator().is_some()
+    });
+    if special {
+        let mut results = Vec::with_capacity(scopes.len());
+        for scope in scopes {
+            results.push(authorize_company_proof(client, scope, company, key).await);
+        }
+        return Ok(results);
+    }
+    let mut unique: Vec<i64> = scopes.iter().map(Scope::user).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    let accounts = account::read_many(client, tenant, &unique, Some(company)).await?;
+    let mut decided = Vec::with_capacity(scopes.len());
+    for scope in scopes {
+        let account = accounts.get(&scope.user()).ok_or(Error::Internal)?;
+        let facts = account::facts_of(account, key, Some(company));
+        let judged = judge_from_facts(client, scope, key, Some(company), facts).await?;
+        decided.push(judged);
+    }
+    let decisions: Vec<Decision> = decided.iter().map(|judged| judged.decision).collect();
+    let vias: Vec<Option<String>> = decided.iter().map(|judged| judged.via.clone()).collect();
+    answers::log_many(client, scopes, key, Some(company), &decisions, &vias).await?;
+    Ok(decisions.into_iter().map(Decision::require).collect())
 }
 /// `authorize_key` on a sealed proof connection.
 pub async fn authorize_proof(client: &dyn ProofClient, scope: &Scope, key: &str) -> Result<()> {

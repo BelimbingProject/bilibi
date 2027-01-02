@@ -45,8 +45,8 @@ pub use operating::{
 };
 pub use setup::tenant_own;
 pub use work_access::{
-    authorize_work_target, bind_work_access, reaches_work, work_companies, work_keys, WorkAccess,
-    WorkTenant,
+    authorize_work_target, authorize_work_targets, bind_work_access, reaches_work, work_companies,
+    work_keys, WorkAccess, WorkTenant,
 };
 
 pub use contributions::{

@@ -100,3 +100,49 @@ pub(crate) async fn log(
         })
         .await
 }
+
+/// Logs one decision for each scope, in order. One bulk insert outside a
+/// page load keeps a batch lookup from writing one statement per account;
+/// inside a page load each decision keeps the once-per-load rule.
+pub(crate) async fn log_many(
+    client: &dyn ProofClient,
+    scopes: &[Scope],
+    key: &str,
+    company: Option<i64>,
+    decisions: &[Decision],
+    vias: &[Option<String>],
+) -> Result<()> {
+    if scopes.is_empty() {
+        return Ok(());
+    }
+    let tenant = scopes[0].tenant();
+    if bilibi_tenancy::remembering() || scopes.iter().any(|scope| scope.tenant() != tenant) {
+        for (index, scope) in scopes.iter().enumerate() {
+            log(
+                client,
+                scope,
+                key,
+                company,
+                decisions[index],
+                vias[index].clone(),
+            )
+            .await?;
+        }
+        return Ok(());
+    }
+    let users: Vec<i64> = scopes.iter().map(Scope::user).collect();
+    let allowed: Vec<bool> = decisions.iter().map(|decision| decision.allowed).collect();
+    let reasons: Vec<String> = decisions
+        .iter()
+        .map(|decision| decision.reason.to_owned())
+        .collect();
+    client
+        .query_opt(
+            "INSERT INTO authz_decision_log(tenant_id,user_id,capability,allowed,reason,principal_type,system_principal,via) \
+             SELECT $1, t.user_id, $3, t.allowed, t.reason, 'user', NULL, t.via \
+             FROM unnest($2::bigint[], $4::bool[], $5::text[], $6::text[]) AS t(user_id, allowed, reason, via)",
+            &[&tenant, &users, &key, &allowed, &reasons, &vias],
+        )
+        .await?;
+    Ok(())
+}

@@ -83,7 +83,7 @@ Creation requires the tenant's name and primary company name; optional additiona
 
 `Authentication::account_identity(client, scope, account)` supplies live account and Person evidence for a routing or independence check in the scope's tenant. It seals no credential and grants no authority. Callers must still apply company reach, owner visibility and capability checks; never turn this evidence into an acting scope.
 
-`Authentication::live_staff(client, scope, accounts)` is the same evidence for a list: which of the accounts are live staff, in one read (Core User's `ActorVerifier::live_staff`). Use it instead of calling `account_identity` once per account.
+`Authentication::live_staff(client, scope, accounts)` is the same evidence for a list: which of the accounts are live staff, in one read (Core User's `ActorVerifier::live_staff`). Use it instead of calling `account_identity` once per account. `Authentication::live_staff_scopes` returns the same accounts as minimal sealed scopes, in id order, for per-account owner checks that name their company explicitly (such as `bilibi_company::authorize_work_targets`); they carry no chosen company, CSRF value or display fields and are never for display or for acting as the account.
 
 `Authentication::hold_customer(tx, portal)` holds the tenant and the portal customer's account and identity against suspension and revocation until the transaction ends (Core User's `ActorVerifier::hold_customer`; the default refuses). A customer write calls it with `Sessions::hold_current` after `reprove`.
 

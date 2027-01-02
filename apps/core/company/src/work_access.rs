@@ -5,8 +5,11 @@
 //! All desks covers live companies only, so the archive tells the desk owner.
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
-use std::sync::{Arc, OnceLock};
+use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 /// Company supplies the tenant for a workplace check, including during
 /// invitation acceptance before the account has a signed-in scope.
@@ -65,6 +68,19 @@ pub trait WorkAccess: Send + Sync {
         _scope: &'a Scope,
     ) -> ProofFuture<'a, bool> {
         Box::pin(async { Ok(false) })
+    }
+    /// For staff accounts, which hold an explicit desk at `company` and which
+    /// hold an explicit All desks grant. `None` when this owner cannot answer
+    /// a batch; the caller then asks [`WorkAccess::reaches`] and
+    /// [`WorkAccess::has_all_desks`] for each scope.
+    fn staff_reach<'a>(
+        &'a self,
+        _client: &'a dyn bilibi_tenancy::ReadClient,
+        _tenant: WorkTenant,
+        _company: OrganisationId,
+        _accounts: &'a [i64],
+    ) -> ProofFuture<'a, Option<(Vec<i64>, Vec<i64>)>> {
+        Box::pin(async { Ok(None) })
     }
 }
 static ACCESS: OnceLock<Arc<dyn WorkAccess>> = OnceLock::new();
@@ -324,6 +340,152 @@ pub(crate) async fn signed_in_desk_companies(
         }
     }
     Ok(signed_in)
+}
+
+async fn staff_reach(
+    client: &dyn bilibi_tenancy::ReadClient,
+    tenant: i64,
+    company: OrganisationId,
+    accounts: &[i64],
+) -> Result<Option<(Vec<i64>, Vec<i64>)>> {
+    match ACCESS.get() {
+        Some(access) => {
+            access
+                .staff_reach(client, WorkTenant(tenant), company, accounts)
+                .await
+        }
+        None => Ok(None),
+    }
+}
+
+/// The decision [`authorize_work_target`] makes for each of `accounts`, in
+/// input order, by authenticating each account as live staff of the caller's
+/// tenant and checking it for `capability` in `company`. One account's
+/// refusal does not hide another account's answer.
+pub async fn authorize_work_targets(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    authentication: &Authentication,
+    scope: &Scope,
+    company: i64,
+    capability: &str,
+    accounts: &[i64],
+) -> Result<Vec<Result<()>>> {
+    if company <= 0 {
+        return Err(Error::Invalid);
+    }
+    if capability.is_empty() || capability.len() > 200 {
+        return Err(Error::Invalid);
+    }
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let live = authentication
+        .live_staff_scopes(client, scope, accounts)
+        .await?;
+    let scopes: HashMap<i64, Scope> = live.into_iter().collect();
+    let mut results: Vec<Option<Result<()>>> = (0..accounts.len()).map(|_| None).collect();
+    let mut live_indices = Vec::new();
+    let mut live_scopes = Vec::new();
+    for (index, &account) in accounts.iter().enumerate() {
+        if let Some(one) = scopes.get(&account) {
+            live_indices.push(index);
+            live_scopes.push(one.clone());
+        } else {
+            let result = match authentication
+                .authenticate(client, scope.tenant(), account, String::new())
+                .await
+            {
+                Ok(other) => authorize_work_target(client, &other, company, capability)
+                    .await
+                    .map(|_| ()),
+                Err(error) => Err(error),
+            };
+            results[index] = Some(result);
+        }
+    }
+    if !live_scopes.is_empty() {
+        let proofs =
+            bilibi_authz::authorize_company_proofs(client, &live_scopes, company, capability)
+                .await?;
+        let any_ok = proofs.iter().any(Result::is_ok);
+        let mut shared: Option<Result<()>> = None;
+        let mut batched = None;
+        let mut unarchived = false;
+        if any_ok {
+            let representative = live_scopes
+                .iter()
+                .zip(&proofs)
+                .find(|(_, result)| result.is_ok())
+                .map(|(scope, _)| scope)
+                .ok_or(Error::Internal)?;
+            let operating = crate::operating::require_operating(
+                crate::operating::operating_standing(client, representative, company).await?,
+            );
+            match operating {
+                Ok(()) => match fence(client, representative, company).await {
+                    Ok(()) => {
+                        let company_id =
+                            OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+                        let accounts_live: Vec<i64> = live_scopes.iter().map(Scope::user).collect();
+                        batched =
+                            staff_reach(client, scope.tenant(), company_id, &accounts_live).await?;
+                        if let Some((desks, all_desks)) = &batched {
+                            if live_scopes.iter().any(|one| {
+                                !desks.contains(&one.user()) && all_desks.contains(&one.user())
+                            }) {
+                                unarchived = bilibi_tenancy::held_row(
+                                    client,
+                                    "SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL AND status<>'archived'",
+                                    "FOR KEY SHARE",
+                                    &[&scope.tenant(), &company],
+                                )
+                                .await?
+                                .is_some();
+                            }
+                        }
+                        shared = Some(Ok(()));
+                    }
+                    Err(Error::NotFound) => shared = Some(Err(Error::NotFound)),
+                    Err(error) => return Err(error),
+                },
+                Err(Error::Forbidden) => shared = Some(Err(Error::Forbidden)),
+                Err(Error::NotFound) => shared = Some(Err(Error::NotFound)),
+                Err(_) => return Err(Error::Internal),
+            }
+        }
+        for (position, (proof, one)) in live_indices
+            .into_iter()
+            .zip(proofs.into_iter().zip(live_scopes.iter()))
+        {
+            let result = match proof {
+                Err(error) => Err(error),
+                Ok(()) => match &shared {
+                    Some(Ok(())) => {
+                        let desk = match &batched {
+                            Some((desks, all_desks)) => {
+                                desks.contains(&one.user())
+                                    || (all_desks.contains(&one.user()) && unarchived)
+                            }
+                            None => desk_admits(client, one, company).await?,
+                        };
+                        if desk {
+                            enforce_sign_in(client, one, company).await
+                        } else {
+                            Err(Error::Forbidden)
+                        }
+                    }
+                    Some(Err(Error::Forbidden)) => Err(Error::Forbidden),
+                    Some(Err(Error::NotFound)) => Err(Error::NotFound),
+                    Some(Err(_)) | None => Err(Error::Internal),
+                },
+            };
+            results[position] = Some(result);
+        }
+    }
+    Ok(results
+        .into_iter()
+        .map(|result| result.unwrap_or(Err(Error::Internal)))
+        .collect())
 }
 
 async fn enforce_sign_in(client: &dyn ProofClient, scope: &Scope, company: i64) -> Result<()> {

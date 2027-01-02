@@ -230,6 +230,42 @@ impl bilibi_company::WorkAccess for crate::UserService {
     ) -> ProofFuture<'a, bool> {
         Box::pin(holds_all_desks(client, scope))
     }
+    fn staff_reach<'a>(
+        &'a self,
+        client: &'a dyn bilibi_tenancy::ReadClient,
+        tenant: bilibi_company::WorkTenant,
+        company: OrganisationId,
+        accounts: &'a [i64],
+    ) -> ProofFuture<'a, Option<(Vec<i64>, Vec<i64>)>> {
+        Box::pin(async move {
+            if accounts.is_empty() {
+                return Ok(Some((Vec::new(), Vec::new())));
+            }
+            const DESKS: &str = "SELECT user_id FROM user_desks WHERE tenant_id=$1 AND company_id=$2 AND user_id=ANY($3) ORDER BY id";
+            const ALL_DESKS: &str = "SELECT id FROM users WHERE tenant_id=$1 AND id=ANY($2) AND kind='staff' AND deleted_at IS NULL AND all_desks ORDER BY id";
+            let desks = bilibi_tenancy::held_rows(
+                client,
+                DESKS,
+                "FOR KEY SHARE",
+                &[&tenant.id(), &company.get(), &accounts],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect();
+            let all_desks = bilibi_tenancy::held_rows(
+                client,
+                ALL_DESKS,
+                "FOR KEY SHARE",
+                &[&tenant.id(), &accounts],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect();
+            Ok(Some((desks, all_desks)))
+        })
+    }
 }
 
 /// The desks that are counted and listed: at a live company, of a staff

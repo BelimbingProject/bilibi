@@ -1,5 +1,5 @@
 //! Row locks for the checks that run both on a page read and inside a write.
-use crate::{ProofClient, Result};
+use crate::{ProofClient, ReadClient, Result};
 use std::future::Future;
 use tokio_postgres::{types::ToSql, Row, Transaction};
 
@@ -85,6 +85,35 @@ pub async fn held_row(
     // PostgreSQL runs only the half whose condition holds.
     client
         .query_opt(
+            &format!(
+                "SELECT held.* FROM ({select} {lock}) held WHERE current_setting('bilibi.transaction', true)='on' \
+                 UNION ALL SELECT seen.* FROM ({select}) seen WHERE current_setting('bilibi.transaction', true) IS DISTINCT FROM 'on'"
+            ),
+            params,
+        )
+        .await
+}
+
+/// [`held_row`] for a query that returns several rows. `select` and `lock` are
+/// the caller's own constants, never request input.
+pub async fn held_rows(
+    client: &dyn ReadClient,
+    select: &'static str,
+    lock: &'static str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<Vec<Row>> {
+    if bilibi_database::page_load::answers::outside_transaction() {
+        return client.query(select, params).await;
+    }
+    let mode = client
+        .query_opt(MARK, &[])
+        .await?
+        .ok_or(bilibi_database::Error::Internal)?;
+    if mode.get::<_, &str>(0) == "on" || mode.get::<_, Option<&str>>(2) == Some("on") {
+        return client.query(select, params).await;
+    }
+    client
+        .query(
             &format!(
                 "SELECT held.* FROM ({select} {lock}) held WHERE current_setting('bilibi.transaction', true)='on' \
                  UNION ALL SELECT seen.* FROM ({select}) seen WHERE current_setting('bilibi.transaction', true) IS DISTINCT FROM 'on'"
