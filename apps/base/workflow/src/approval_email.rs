@@ -219,7 +219,7 @@ impl Engine {
         db: &mut Db,
         scope: &Scope,
     ) -> Result<EmailPreferenceView> {
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let sql = client.transaction().await?;
         let view = self.approval_email_preference_on(&sql, scope).await?;
         sql.commit().await?;

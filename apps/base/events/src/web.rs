@@ -318,7 +318,7 @@ impl Index {
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         self.columns.ready(db, scope).await?;
         let pages = self.pages.clone();
-        let client = db.get_mut().await?;
+        let client = db.get_mut_to_read().await?;
         let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
         let display = pages
             .display
