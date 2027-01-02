@@ -189,6 +189,9 @@ pub struct FormControls {
     pub combobox_account: Combobox,
     pub combobox_account_inline: Combobox,
     pub combobox_grouped: Combobox,
+    pub combobox_shared: Combobox,
+    pub combobox_shared_other: Combobox,
+    pub shared_options: crate::OptionList,
     pub restricted: Restricted,
     pub restricted_reason: Restricted,
     pub restricted_field: RestrictedField,
@@ -521,6 +524,24 @@ impl FormControls {
                         })
                         .collect(),
                 ),
+            combobox_shared: Combobox::new("specimen-combobox-shared", "example_shared_country")
+                .label("Shared list country")
+                .placeholder("Search countries…")
+                .value("MY")
+                .options(choices(&COUNTRIES))
+                .options_from("specimen-shared-country-options"),
+            combobox_shared_other: Combobox::new(
+                "specimen-combobox-shared-other",
+                "example_shared_country_other",
+            )
+            .label("Another shared list country")
+            .placeholder("Search countries…")
+            .options(choices(&COUNTRIES))
+            .options_from("specimen-shared-country-options"),
+            shared_options: crate::OptionList::new(
+                "specimen-shared-country-options",
+                choices(&COUNTRIES),
+            ),
             restricted: Restricted::new("specimen-restricted"),
             restricted_reason: Restricted::new("specimen-restricted-reason")
                 .reason("Bonuses are shown to payroll only."),

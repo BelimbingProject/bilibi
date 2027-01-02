@@ -3,7 +3,7 @@
 //! offers every current currency, the used ones first.
 use super::{
     call, clear_flash, commit_status, flash_map, outcome, render, MutedText, Pages, TabBody,
-    PAGE_SIZES,
+    CURRENCY_OPTIONS, PAGE_SIZES,
 };
 use crate::{
     facade::{Currency, Rate, RateQuery, Request, NOTE_MAX},
@@ -745,6 +745,9 @@ impl Rates {
         }
         self.calculate(db, scope, self.check.side).await?;
         body.push(&self.check_card(&current, edits)?);
+        body.push(&render(
+            crate::CurrencyField::choices(&current).option_list(CURRENCY_OPTIONS),
+        )?);
         let dialog = match (&self.confirm, &self.draft) {
             (Some(rate), _) => render(ConfirmDialog{ id: "currency-rate-delete-confirm",
                 consequence: &format!(
@@ -768,7 +771,7 @@ impl Rates {
     /// amount and its currency. Typing in either row answers in the other.
     fn check_card(&self, current: &[Currency], edits: bool) -> Result<Html> {
         let check = &self.check;
-        let options = crate::CurrencyField::choices(current);
+        let options = crate::CurrencyField::choices(current).options_from(CURRENCY_OPTIONS);
         let row = |amount: &str, code: &str, side: &str, label: &str| -> Result<Html> {
             render(FieldRow {
                 fields: vec![
@@ -861,7 +864,7 @@ impl Rates {
                 .map(|messages| rate_errors(key, messages))
                 .unwrap_or_default()
         };
-        let options = crate::CurrencyField::choices(current);
+        let options = crate::CurrencyField::choices(current).options_from(CURRENCY_OPTIONS);
         let combo = |key: &str, label: &str, hint: &str| {
             options
                 .clone()

@@ -48,6 +48,12 @@ use std::{
 
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 const DENIED: &str = "change currencies";
+/// The page-wide currency options. One list serves every currency combobox
+/// on the tab, and each editor copies it in when it opens.
+pub(super) const CURRENCY_OPTIONS: &str = "currency-options";
+/// The base currency's own list only when it is a withdrawn code the current
+/// list leaves out.
+const BASE_CURRENCY_OPTIONS: &str = "currency-base-options";
 
 static COMPANY_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -354,7 +360,8 @@ impl BaseTab {
     fn base_fact(
         &self,
         base: Option<&Currency>,
-        choices: &[Currency],
+        choices: &bilibi_ui::CodedField,
+        options_id: &str,
         manage: bool,
     ) -> Result<Html> {
         let value = base.map_or("", |base| base.code.as_str());
@@ -371,9 +378,10 @@ impl BaseTab {
         field.save_event = "save_base".into();
         field.editable = manage;
         let editor = render(currency_editor(
+            choices,
+            options_id,
             "currency-base-input",
             "base",
-            choices,
             value,
         ))?;
         render(&InlineChoice {
@@ -397,6 +405,14 @@ impl BaseTab {
         if let Some(base) = base.as_ref().filter(|base| base.withdrawn) {
             base_choices.insert(0, base.clone());
         }
+        let current_choices = crate::CurrencyField::choices(&current);
+        let base_field = crate::CurrencyField::choices(&base_choices);
+        let base_withdrawn = base.as_ref().is_some_and(|base| base.withdrawn);
+        let base_options = if base_withdrawn {
+            BASE_CURRENCY_OPTIONS
+        } else {
+            CURRENCY_OPTIONS
+        };
         // Companies are read through their own owner; a person who may not
         // list them simply gets no per-company section.
         let list = &mut self.companies;
@@ -441,7 +457,7 @@ impl BaseTab {
             items: vec![Fact {
                 title: "Base currency",
                 id: "currency-base-fact",
-                value: self.base_fact(base.as_ref(), &base_choices, manage)?,
+                value: self.base_fact(base.as_ref(), &base_field, base_options, manage)?,
             }],
         })?;
         if let Some((country, code)) = &suggestion {
@@ -492,9 +508,10 @@ impl BaseTab {
                 // An archived company refuses every change, so it offers none.
                 field.editable = manage && !company.archived();
                 let editor = render(currency_editor(
+                    &current_choices,
+                    CURRENCY_OPTIONS,
                     &format!("currency-company-{}-input", company.id),
                     "currency",
-                    &current,
                     own,
                 ))?;
                 let name = if company.archived() {
@@ -562,12 +579,19 @@ impl BaseTab {
                 body: content,
             })?);
         }
+        let mut content = render(Card {
+            id: "currency-summary-card",
+            body,
+            ..Card::default()
+        })?;
+        if manage {
+            content.push(&render(current_choices.option_list(CURRENCY_OPTIONS))?);
+            if base_withdrawn {
+                content.push(&render(base_field.option_list(BASE_CURRENCY_OPTIONS))?);
+            }
+        }
         Ok(TabBody {
-            body: render(Card {
-                id: "currency-summary-card",
-                body,
-                ..Card::default()
-            })?,
+            body: content,
             dialog: Html::EMPTY,
         })
     }
@@ -584,9 +608,18 @@ struct MutedHtml {
 
 /// The editor of an inline currency choice: one searchable box over every
 /// current currency, the used ones first. Its `name` is the inline field's,
-/// which is how the hook finds the control to commit.
-fn currency_editor(id: &str, name: &str, choices: &[Currency], value: &str) -> bilibi_ui::Combobox {
-    crate::CurrencyField::choices(choices)
+/// which is how the hook finds the control to commit. `options_id` names the
+/// page's one rendered option list.
+fn currency_editor(
+    choices: &bilibi_ui::CodedField,
+    options_id: &str,
+    id: &str,
+    name: &str,
+    value: &str,
+) -> bilibi_ui::Combobox {
+    choices
+        .clone()
+        .options_from(options_id)
         .in_form(id, name, "")
         .value(value)
         .placeholder("Choose a currency")
