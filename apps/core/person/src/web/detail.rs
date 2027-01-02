@@ -533,7 +533,7 @@ impl Detail {
                         let person = self.pages.persons.read(db, scope, self.id).await?;
                         if person.retired_at.is_some() {
                             CommitStatus::Error(
-                                "This identity is retired and cannot be edited.".into(),
+                                "This contact is retired and cannot be edited.".into(),
                             )
                         } else if person.system_key.is_some() {
                             CommitStatus::Error("The platform system identity is protected.".into())
@@ -721,7 +721,7 @@ impl Detail {
                             self.statuses.clear();
                             (
                                 bilibi_ui::StatusKind::Success,
-                                "Contact retired; history preserved.".into(),
+                                "Contact retired: it left the contact list and cannot be brought back.".into(),
                             )
                         }
                         Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
