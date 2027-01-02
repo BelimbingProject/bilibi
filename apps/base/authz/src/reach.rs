@@ -117,19 +117,23 @@ pub async fn reach_proof(
 }
 
 /// What `reach` says about a record before any team is read: `All` admits
-/// it, and a record with no owner is refused. `None` means
-/// [`Reach::predicate`] decides.
-fn settled(reach: Reach, owner: Option<i64>, _team: Option<i64>) -> Option<bool> {
+/// it, and a record with nothing the reach could match is refused. `None`
+/// means [`Reach::predicate`] decides. A record with no owner can only be
+/// matched by the team it is filed under, which "my team's" reads.
+fn settled(reach: Reach, owner: Option<i64>, team: Option<i64>) -> Option<bool> {
     match reach {
         Reach::All => Some(true),
-        Reach::Own | Reach::Team if owner.is_none() => Some(false),
+        Reach::Own if owner.is_none() => Some(false),
+        Reach::Team if owner.is_none() && team.is_none() => Some(false),
         Reach::Own | Reach::Team => None,
     }
 }
 
 /// Whether the reader's reach on `key` admits a record owned by `owner`
 /// and filed under `team`, for an owner's write recheck inside its
-/// transaction. A record with no owner is admitted only by `All` reach.
+/// transaction. It admits what [`Reach::predicate`] admits in a read: a
+/// record with no owner is admitted by `All` reach, and by "my team's" when
+/// it is filed under one of the reader's teams.
 pub async fn reach_admits(
     client: &dyn ProofClient,
     scope: &Scope,
