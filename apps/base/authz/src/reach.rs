@@ -116,6 +116,17 @@ pub async fn reach_proof(
     Ok(judged.decision.allowed.then_some(judged.reach))
 }
 
+/// What `reach` says about a record before any team is read: `All` admits
+/// it, and a record with no owner is refused. `None` means
+/// [`Reach::predicate`] decides.
+fn settled(reach: Reach, owner: Option<i64>, _team: Option<i64>) -> Option<bool> {
+    match reach {
+        Reach::All => Some(true),
+        Reach::Own | Reach::Team if owner.is_none() => Some(false),
+        Reach::Own | Reach::Team => None,
+    }
+}
+
 /// Whether the reader's reach on `key` admits a record owned by `owner`
 /// and filed under `team`, for an owner's write recheck inside its
 /// transaction. A record with no owner is admitted only by `All` reach.
@@ -129,12 +140,9 @@ pub async fn reach_admits(
     let Some(reach) = reach_proof(client, scope, key).await? else {
         return Ok(false);
     };
-    if reach == Reach::All {
-        return Ok(true);
+    if let Some(admitted) = settled(reach, owner, team) {
+        return Ok(admitted);
     }
-    let Some(owner) = owner else {
-        return Ok(false);
-    };
     let sql = format!(
         "SELECT {} FROM (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS owner, $4::bigint AS team) r",
         reach.predicate("r.owner", Some("r.team"))
@@ -164,6 +172,20 @@ mod tests {
         assert!(held.reaches("sales.order.edit", Reach::All));
         assert_eq!(held.reach_of("sales.order.delete"), None);
         assert!(!held.reaches("sales.order.delete", Reach::Own));
+    }
+
+    #[test]
+    fn an_unowned_record_filed_under_a_team_is_left_to_the_team_check() {
+        // "My team's" reads the team a record is filed under, so a record
+        // nobody owns yet is not refused before that read.
+        assert_eq!(settled(Reach::Team, None, Some(7)), None);
+        assert_eq!(settled(Reach::Team, Some(3), None), None);
+        // Nothing to match: refused without a read.
+        assert_eq!(settled(Reach::Team, None, None), Some(false));
+        assert_eq!(settled(Reach::Own, None, Some(7)), Some(false));
+        assert_eq!(settled(Reach::Own, Some(3), Some(7)), None);
+        // All admits every record, owned or not.
+        assert_eq!(settled(Reach::All, None, None), Some(true));
     }
 
     #[test]

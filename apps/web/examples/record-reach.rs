@@ -376,6 +376,20 @@ async fn main() -> Result<(), Failure> {
         "my team's: the reader also sees a teammate's task and a task filed under their team, never another owner's",
         proof.tasks(db, &viewer).await? == set(&["Lee task", "Sam task", "Ada team task"]),
     )?;
+    // A write rechecks what the read showed: a record nobody owns yet, filed
+    // under the reader's team (an unassigned case in a team's queue).
+    {
+        let client = &**db.get().await?;
+        prove(
+            "my team's: the write recheck admits a record with no owner filed under the reader's team",
+            bilibi_authz::reach_admits(client, &viewer, TASKS, None, Some(team)).await?,
+        )?;
+        prove(
+            "my team's: the write recheck refuses a record with no owner filed under another team, or under none",
+            !bilibi_authz::reach_admits(client, &viewer, TASKS, None, Some(team + 1000)).await?
+                && !bilibi_authz::reach_admits(client, &viewer, TASKS, None, None).await?,
+        )?;
+    }
 
     proof
         .members(db, &admin, team, MemberChange::Remove(vec![3]))
