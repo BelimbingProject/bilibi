@@ -211,6 +211,58 @@ impl State {
                     }
                     record.push(link("Request details", &history.owner_url)?);
                     parts.push(render(Cluster { parts: record })?);
+                    if let Some(rejection) = &history.rejection {
+                        // The history below names this same decision's actor through
+                        // the same reader-scoped directory, so this adds no access.
+                        let rejecter = bilibi_principal_directory::PrincipalRef::new(
+                            bilibi_principal_directory::PrincipalKind::User,
+                            rejection.actor,
+                        )
+                        .map_err(|_| Error::Internal)?;
+                        let client = db.get().await?;
+                        let names = self
+                            .pages
+                            .directory
+                            .rank(
+                                &**client,
+                                scope,
+                                &[rejecter],
+                                &bilibi_principal_directory::Query::default(),
+                            )
+                            .await
+                            .map_err(|_| Error::Internal)?;
+                        let name = names.label(rejecter);
+                        let reason = rejection.reason.trim();
+                        let text = if reason.is_empty() {
+                            format!("Rejected by {name}.")
+                        } else {
+                            format!("Rejected by {name}. Reason: {reason}")
+                        };
+                        parts.push(render(Alert {
+                            kind: StatusKind::Error,
+                            id: "approval-rejection",
+                            body: Html::text(&text),
+                            ..Alert::default()
+                        })?);
+                    }
+                    if let Some(replaced_by) = history.replaced_by {
+                        let mut body = Html::text(&format!(
+                            "Revision {} was replaced. ",
+                            history.request.revision
+                        ));
+                        body.push(&render(ActionLink {
+                            id: "approval-replaced-link",
+                            href: &format!("/workflow/approvals/{replaced_by}"),
+                            body: Html::text(&format!("Open request {replaced_by}")),
+                            ..ActionLink::default()
+                        })?);
+                        parts.push(render(Alert {
+                            kind: StatusKind::Info,
+                            id: "approval-replaced",
+                            body,
+                            ..Alert::default()
+                        })?);
+                    }
                     if let Some(deletion) = &history.deletion {
                         let (kind, line) = match deletion {
                             DeletionProgress::Started(line) => (StatusKind::Info, line),
