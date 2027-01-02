@@ -1,6 +1,7 @@
-{# New contact, inside the list's dialog ; the dialog
-   matches company `reference_type_form.html`). Values changing raise validate;
-   Enter or Create contact raises create. Labels float or pin inside the box. #}
+{# New contact, inside the list's dialog; the dialog
+   matches company reference types (`apps/core/company/templates/reference_types.html`).
+   Values changing raise validate; Enter or Create contact raises create. Labels
+   float or pin inside the box. #}
 {% import "forms.html" as forms %}
 <form id="person-form" data-event="validate" data-change data-submit-event="create" class="ui-before ui-form" novalidate>
   {{ summary }}
