@@ -251,7 +251,7 @@ pub(super) fn detail_dialog(reveal: Option<&Reveal>, pending_retire: Option<&str
             ConfirmDialog {
                 id: "person-retire-confirm",
                 consequence: &format!("{name} will be retired."),
-                detail: "Nothing is deleted, but the contact can never be edited or linked again.",
+                detail: "The contact leaves the contact list and cannot be brought back.",
                 confirm: "Retire",
                 working: "Retiring…",
                 confirm_event: "retire",

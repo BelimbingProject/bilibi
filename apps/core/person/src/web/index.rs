@@ -286,21 +286,21 @@ impl Index {
                 ToolbarControl::select(
                     "persons-kind",
                     "kind",
-                    "Kind",
+                    "Contact type",
                     &form["kind"],
                     choices(&[
-                        ("All kinds", "all"),
-                        ("Human only", "human"),
-                        ("Agent only", "agent"),
+                        ("All contacts", "all"),
+                        ("Human", "human"),
+                        ("Agent", "agent"),
                     ]),
                 )
                 .grid_field("persons.kind"),
                 ToolbarControl::select(
                     "persons-retired",
                     "retired",
-                    "Identity",
+                    "Contacts",
                     &form["retired"],
-                    choices(&[("Current identities", "active"), ("Include retired", "all")]),
+                    choices(&[("Contacts", "active"), ("Include retired contacts", "all")]),
                 ),
             ]
             .into_iter()
